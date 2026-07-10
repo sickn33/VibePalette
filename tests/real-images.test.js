@@ -34,6 +34,11 @@ function resolveImageMagickCommand() {
 }
 
 const IMAGE_MAGICK = resolveImageMagickCommand();
+if (process.env.VIBEPALETTE_REQUIRE_REAL_IMAGES === "1" && !IMAGE_MAGICK) {
+  throw new Error(
+    "ImageMagick is required when VIBEPALETTE_REQUIRE_REAL_IMAGES=1",
+  );
+}
 const describeRealImages = IMAGE_MAGICK ? describe : describe.skip;
 
 function decodeImage(file) {

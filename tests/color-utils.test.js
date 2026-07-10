@@ -12,6 +12,8 @@ const {
   selectDiversePalette,
   generateCSSVarNames,
   formatColor,
+  extractPalette,
+  memoize,
 } = require("../color-utils.js");
 
 describe("ColorUtils", () => {
@@ -20,6 +22,10 @@ describe("ColorUtils", () => {
     it("converts black", () => expect(rgbToHex(0, 0, 0)).toBe("#000000"));
     it("converts red", () => expect(rgbToHex(255, 0, 0)).toBe("#FF0000"));
     it("pads small numbers", () => expect(rgbToHex(10, 15, 5)).toBe("#0A0F05"));
+    it("normalizes invalid and out-of-range channels", () => {
+      expect(rgbToHex(-10, 300, 10.6)).toBe("#00FF0B");
+      expect(rgbToHex(Number.NaN, 0, 0)).toBe("#000000");
+    });
   });
 
   describe("getColorName", () => {
@@ -206,5 +212,25 @@ describe("ColorUtils", () => {
       expect(formatColor(rgb, "rgb")).toBe("rgb(255, 200, 100)"));
     it("formats hsl", () =>
       expect(formatColor(rgb, "hsl")).toMatch(/hsl\(39, 100%, 70%\)/));
+  });
+
+  describe("defensive helpers", () => {
+    it("memoizes structurally distinct argument lists independently", () => {
+      const fn = memoize((...args) => JSON.stringify(args));
+      expect(fn([1, 2], 3)).toBe("[[1,2],3]");
+      expect(fn(1, [2, 3])).toBe("[1,[2,3]]");
+    });
+
+    it("extracts safely from images smaller than the default grid", () => {
+      const getImageData = vi.fn((x, y, width, height) => ({
+        data: new Uint8ClampedArray(width * height * 4).fill(128),
+      }));
+
+      expect(() => extractPalette({ getImageData }, 3, 2)).not.toThrow();
+      expect(
+        getImageData.mock.calls.every(([, , width, height]) => width > 0 && height > 0),
+      ).toBe(true);
+      expect(extractPalette(null, 3, 2)).toEqual([]);
+    });
   });
 });

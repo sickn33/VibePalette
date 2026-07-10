@@ -51,7 +51,17 @@
             id="preview-image"
             class="preview-image"
             alt="Captured page preview"
+            role="button"
+            tabindex="0"
+            aria-label="Captured page preview color picker"
+            aria-describedby="preview-help"
+            aria-keyshortcuts="Enter Space"
           />
+          <p id="preview-help" class="sr-only">
+            Click a point to copy its color. With keyboard focus, use the arrow
+            keys to move the picker and press Enter to copy the selected color.
+          </p>
+          <span id="eyedropper-cursor" class="eyedropper-cursor" hidden></span>
           <!-- Recapture button - Snappy placement -->
           <button
             id="recapture-button"
@@ -151,13 +161,24 @@
         </div>
 
         <!-- LOADING -->
-        <div id="loading" class="loading" role="status" aria-live="polite">
-          <div class="spinner"></div>
+        <div
+          id="loading"
+          class="loading"
+          role="status"
+          aria-live="polite"
+          tabindex="-1"
+        >
+          <div class="spinner" aria-hidden="true"></div>
           <p>Capturing colors...</p>
         </div>
 
         <!-- ERROR -->
-        <div id="error-state" class="error-state hidden" role="alert">
+        <div
+          id="error-state"
+          class="error-state hidden"
+          role="alert"
+          tabindex="-1"
+        >
           <p class="error-text">Cannot capture this page</p>
           <p class="error-hint">
             Open a standard webpage, then click VibePalette again.
@@ -170,9 +191,11 @@
     <div
       id="settings-overlay"
       class="settings-overlay hidden"
+      hidden
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-title"
+      aria-hidden="true"
     >
       <div class="settings-panel wa-panel">
         <div class="settings-header">
@@ -202,9 +225,14 @@
 
         <div class="settings-content">
           <div class="setting-group">
-            <label class="setting-label">
+            <label class="setting-label" for="color-count-slider">
               <span>Colors</span>
-              <span id="color-count-value" class="setting-value">10</span>
+              <output
+                id="color-count-value"
+                class="setting-value"
+                for="color-count-slider"
+                >10</output
+              >
             </label>
             <input
               type="range"
@@ -224,8 +252,8 @@
             </label>
           </div>
 
-          <div class="setting-group">
-            <label class="setting-label">Color format</label>
+          <fieldset class="setting-group">
+            <legend class="setting-label">Color format</legend>
             <div class="format-selector">
               <label class="format-option">
                 <input type="radio" name="color-format" value="hex" checked />
@@ -240,10 +268,10 @@
                 <span>HSL</span>
               </label>
             </div>
-          </div>
+          </fieldset>
 
-          <div class="setting-group">
-            <label class="setting-label">Export format</label>
+          <fieldset class="setting-group">
+            <legend class="setting-label">Export format</legend>
             <div class="format-selector">
               <label class="format-option">
                 <input type="radio" name="export-format" value="png" checked />
@@ -258,10 +286,10 @@
                 <span>JSON</span>
               </label>
             </div>
-          </div>
+          </fieldset>
 
-          <div class="setting-group">
-            <label class="setting-label">Theme</label>
+          <fieldset class="setting-group">
+            <legend class="setting-label">Theme</legend>
             <div class="format-selector">
               <label class="format-option">
                 <input type="radio" name="theme" value="system" checked />
@@ -276,26 +304,38 @@
                 <span>DARK</span>
               </label>
             </div>
-          </div>
+          </fieldset>
 
           <div class="setting-group shortcuts-group">
-            <label class="setting-label">Shortcuts</label>
+            <h3 class="setting-label">Shortcuts</h3>
             <div class="shortcuts-list">
-              <div class="shortcut"><kbd>R</kbd> Capture</div>
-              <div class="shortcut"><kbd>C</kbd> Copy</div>
-              <div class="shortcut"><kbd>E</kbd> Export</div>
-              <div class="shortcut"><kbd>S</kbd> Settings</div>
+              <div class="shortcut"><kbd>Alt</kbd>+<kbd>R</kbd> Capture</div>
+              <div class="shortcut"><kbd>Alt</kbd>+<kbd>C</kbd> Copy</div>
+              <div class="shortcut"><kbd>Alt</kbd>+<kbd>E</kbd> Export</div>
+              <div class="shortcut"><kbd>Alt</kbd>+<kbd>S</kbd> Settings</div>
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <div
+      id="toast"
+      class="toast"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
       <span class="toast-text">Collection Updated</span>
     </div>
+    <div
+      id="status-announcer"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
 
-    <script src="lib/color-thief.min.js"></script>
     <script src="color-utils.js"></script>
     <script src="settings.js"></script>
     <script src="export.js"></script>

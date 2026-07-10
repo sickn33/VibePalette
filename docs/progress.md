@@ -16,3 +16,7 @@
   added scikit-image regression fixtures.
 - **[2026-06-21]**: Verified v2.0.0 with `npm test`, `npm audit
   --audit-level=moderate`, and an Edge unpacked-extension smoke test.
+- **[2026-07-10]**: Completed a line-by-line deep audit across runtime, tests,
+  assets, archives, packaging, privacy, licensing, accessibility, and release
+  surfaces. Implemented validated fixes and expanded the suite from 105 to 125
+  tests across 10 files.

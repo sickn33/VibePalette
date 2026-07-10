@@ -12,9 +12,6 @@ const CONFIG = {
   // Number of colors to extract from the screenshot
   COLOR_COUNT: 10,
 
-  // Quality setting for ColorThief (1 = highest, 10 = fastest)
-  EXTRACTION_QUALITY: 1,
-
   // Toast notification display duration (ms)
   TOAST_DURATION: 2000,
 
@@ -22,20 +19,11 @@ const CONFIG = {
   WHITE_THRESHOLD: 240,
   BLACK_THRESHOLD: 20,
 
-  // Maximum colors to request from ColorThief (extract many, then select best)
-  MAX_EXTRACTION_COUNT: 60,
-
   // Minimum saturation to be considered a "colorful" color (0-1)
   MIN_SATURATION_COLORFUL: 0.08,
 
-  // Bonus weight for saturated colors in selection (1.0 = no bonus)
-  SATURATION_BONUS: 1.0,
-
   // Minimum distance between selected colors (lower = more similar colors allowed)
   MIN_COLOR_DISTANCE: 35,
-
-  // Force hue diversity: ensure at least one color from major hue families if present
-  FORCE_HUE_DIVERSITY: true,
 
   // Enable debug logging (set to false for production)
   DEBUG: false,
@@ -43,10 +31,6 @@ const CONFIG = {
   // Grid sampling configuration
   GRID_COLS: 10,
   GRID_ROWS: 8,
-  DARK_PIXEL_THRESHOLD: 25,
-  BRIGHT_PIXEL_THRESHOLD: 245,
-  DARK_RATIO_CUTOFF: 0.7,
-
   // Sky sampling configuration
   SKY_START_Y_RATIO: 0.15,
   SKY_END_Y_RATIO: 0.35,
@@ -85,6 +69,8 @@ const DOM = {
   colorCountSlider: document.getElementById("color-count-slider"),
   colorCountValue: document.getElementById("color-count-value"),
   showHexInExport: document.getElementById("show-hex-in-export"),
+  eyedropperCursor: document.getElementById("eyedropper-cursor"),
+  statusAnnouncer: document.getElementById("status-announcer"),
 };
 
 /**
@@ -97,7 +83,6 @@ const sharedCanvas =
 const sharedCtx = sharedCanvas
   ? sharedCanvas.getContext("2d", { willReadFrequently: true })
   : null;
-const colorThief = typeof ColorThief !== "undefined" ? new ColorThief() : null;
 
 /**
  * ============================================
@@ -107,6 +92,10 @@ const colorThief = typeof ColorThief !== "undefined" ? new ColorThief() : null;
 let currentPalette = [];
 let cachedFilteredPalette = [];
 let settingsHideTimer = null;
+let toastHideTimer = null;
+let captureRequestId = 0;
+let lastFocusedElement = null;
+const keyboardPickerPosition = { x: 0.5, y: 0.5 };
 
 /**
  * ============================================
@@ -115,16 +104,21 @@ let settingsHideTimer = null;
  */
 
 function showToast(message = "Palette Updated") {
+  if (!DOM.toast) return;
+  if (toastHideTimer) clearTimeout(toastHideTimer);
   const toastText = DOM.toast.querySelector(".toast-text");
   if (toastText) toastText.textContent = message;
 
-  DOM.toast.classList.remove("hidden");
   DOM.toast.classList.add("show");
 
-  setTimeout(() => {
+  toastHideTimer = setTimeout(() => {
     DOM.toast.classList.remove("show");
-    setTimeout(() => DOM.toast.classList.add("hidden"), 250);
+    toastHideTimer = null;
   }, CONFIG.TOAST_DURATION);
+}
+
+function announceStatus(message) {
+  if (DOM.statusAnnouncer) DOM.statusAnnouncer.textContent = message;
 }
 
 async function copyToClipboard(text) {
@@ -141,20 +135,31 @@ async function copyToClipboard(text) {
 window.copyToClipboard = copyToClipboard;
 
 function showLoadingState() {
+  const shouldMoveFocus =
+    DOM.imageContainer?.contains(document.activeElement) ||
+    DOM.paletteContainer?.contains(document.activeElement);
   DOM.imageContainer.classList.add("hidden");
   DOM.paletteContainer.classList.add("hidden");
   DOM.errorState.classList.add("hidden");
   DOM.loading.classList.remove("hidden");
+  announceStatus("Capturing colors");
+  if (shouldMoveFocus) DOM.loading.focus();
 }
 
 function showResultState() {
+  const shouldMoveFocus = document.activeElement === DOM.loading;
   DOM.loading.classList.add("hidden");
   DOM.errorState.classList.add("hidden");
   DOM.imageContainer.classList.remove("hidden");
   DOM.paletteContainer.classList.remove("hidden");
+  announceStatus(`${currentPalette.length} colors ready`);
+  if (shouldMoveFocus) {
+    (DOM.colorGrid.querySelector(".color-block") || DOM.recaptureButton)?.focus();
+  }
 }
 
 function showErrorState(message = "Cannot capture this page") {
+  const shouldMoveFocus = document.activeElement === DOM.loading;
   DOM.loading.classList.add("hidden");
   DOM.imageContainer.classList.add("hidden");
   DOM.paletteContainer.classList.add("hidden");
@@ -165,6 +170,8 @@ function showErrorState(message = "Cannot capture this page") {
   if (errorHint)
     errorHint.textContent =
       "Open a standard webpage, then click VibePalette again.";
+  announceStatus(message);
+  if (shouldMoveFocus) DOM.errorState.focus();
 }
 
 function openSettings() {
@@ -172,17 +179,58 @@ function openSettings() {
     clearTimeout(settingsHideTimer);
     settingsHideTimer = null;
   }
+  lastFocusedElement = document.activeElement;
+  DOM.settingsOverlay.hidden = false;
   DOM.settingsOverlay.classList.remove("hidden");
   DOM.settingsOverlay.classList.add("show");
+  DOM.settingsOverlay.setAttribute("aria-hidden", "false");
+  DOM.settingsClose?.focus();
 }
 
 function closeSettings() {
+  if (!DOM.settingsOverlay || DOM.settingsOverlay.classList.contains("hidden")) {
+    return;
+  }
   DOM.settingsOverlay.classList.remove("show");
+  DOM.settingsOverlay.setAttribute("aria-hidden", "true");
   if (settingsHideTimer) clearTimeout(settingsHideTimer);
   settingsHideTimer = setTimeout(() => {
+    DOM.settingsOverlay.hidden = true;
     DOM.settingsOverlay.classList.add("hidden");
     settingsHideTimer = null;
   }, 100);
+  if (lastFocusedElement?.isConnected) lastFocusedElement.focus();
+  lastFocusedElement = null;
+}
+
+function isSettingsOpen() {
+  return Boolean(
+    DOM.settingsOverlay &&
+      !DOM.settingsOverlay.classList.contains("hidden") &&
+      DOM.settingsOverlay.classList.contains("show"),
+  );
+}
+
+function trapSettingsFocus(event) {
+  if (event.key !== "Tab" || !isSettingsOpen()) return;
+  const focusable = Array.from(
+    DOM.settingsOverlay.querySelectorAll(
+      'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((element) => !element.disabled && !element.hidden);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 /**
@@ -233,6 +281,7 @@ function createColorBlock(rgb) {
     );
     const success = await copyToClipboard(currentDisplayValue);
     if (success) showToast(`${currentDisplayValue} copied!`);
+    else showToast("Could not copy color");
   });
 
   return block;
@@ -263,8 +312,9 @@ function updateColorLabels() {
             Settings.SETTINGS.colorFormat,
           );
           label.textContent = displayValue;
+          const colorName = ColorUtils.getColorName(rgb);
           block.setAttribute("title", `Click to copy ${displayValue}`);
-          block.setAttribute("aria-label", `Copy ${displayValue}`);
+          block.setAttribute("aria-label", `Copy ${colorName} ${displayValue}`);
         }
       } catch (err) {
         logger.error("Failed to parse RGB data:", err);
@@ -279,12 +329,125 @@ function updateColorLabels() {
  * ============================================
  */
 
+function mapPointerToImagePixel(
+  img,
+  clientX,
+  clientY,
+  objectFit = "cover",
+) {
+  const rect = img?.getBoundingClientRect?.();
+  const naturalWidth = Number(img?.naturalWidth);
+  const naturalHeight = Number(img?.naturalHeight);
+  if (
+    !rect ||
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return null;
+  }
+
+  const localX = clientX - rect.left;
+  const localY = clientY - rect.top;
+  if (localX < 0 || localY < 0 || localX > rect.width || localY > rect.height) {
+    return null;
+  }
+
+  let scaleX = rect.width / naturalWidth;
+  let scaleY = rect.height / naturalHeight;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (objectFit === "cover" || objectFit === "contain") {
+    const scale =
+      objectFit === "cover"
+        ? Math.max(scaleX, scaleY)
+        : Math.min(scaleX, scaleY);
+    const renderedWidth = naturalWidth * scale;
+    const renderedHeight = naturalHeight * scale;
+    offsetX = (rect.width - renderedWidth) / 2;
+    offsetY = (rect.height - renderedHeight) / 2;
+    scaleX = scale;
+    scaleY = scale;
+    if (
+      localX < offsetX ||
+      localY < offsetY ||
+      localX > offsetX + renderedWidth ||
+      localY > offsetY + renderedHeight
+    ) {
+      return null;
+    }
+  }
+
+  return {
+    x: Math.max(
+      0,
+      Math.min(naturalWidth - 1, Math.floor((localX - offsetX) / scaleX)),
+    ),
+    y: Math.max(
+      0,
+      Math.min(naturalHeight - 1, Math.floor((localY - offsetY) / scaleY)),
+    ),
+  };
+}
+
+async function sampleAndCopyPixel(clientX, clientY) {
+  if (
+    !DOM.previewImage?.src ||
+    !DOM.previewImage.complete ||
+    !sharedCanvas ||
+    !sharedCtx ||
+    sharedCanvas.width === 0
+  ) {
+    return false;
+  }
+
+  const objectFit = getComputedStyle(DOM.previewImage).objectFit || "fill";
+  const point = mapPointerToImagePixel(
+    DOM.previewImage,
+    clientX,
+    clientY,
+    objectFit,
+  );
+  if (!point) return false;
+
+  try {
+    const pixel = sharedCtx.getImageData(point.x, point.y, 1, 1).data;
+    const rgb = [pixel[0], pixel[1], pixel[2]];
+    const ColorUtils = window.ColorUtils;
+    const Settings = window.Settings;
+    const value = ColorUtils.formatColor(rgb, Settings.SETTINGS.colorFormat);
+    if (await copyToClipboard(value)) {
+      showToast(`${ColorUtils.getColorName(rgb)}: ${value} copied!`);
+      return true;
+    }
+    showToast("Could not copy color");
+  } catch (error) {
+    logger.error("Could not sample image pixel:", error);
+    showToast("Could not sample this pixel");
+  }
+  return false;
+}
+
+function updateKeyboardPickerCursor() {
+  if (!DOM.eyedropperCursor) return;
+  DOM.eyedropperCursor.hidden = false;
+  DOM.eyedropperCursor.style.left = `${keyboardPickerPosition.x * 100}%`;
+  DOM.eyedropperCursor.style.top = `${keyboardPickerPosition.y * 100}%`;
+}
+
 function extractAndRenderColors(img) {
   try {
     const ColorUtils = window.ColorUtils;
     const Settings = window.Settings;
     const imgWidth = img.naturalWidth;
     const imgHeight = img.naturalHeight;
+
+    if (!sharedCanvas || !sharedCtx || imgWidth < 1 || imgHeight < 1) {
+      throw new Error("The captured image is not ready for color extraction");
+    }
 
     sharedCanvas.width = imgWidth;
     sharedCanvas.height = imgHeight;
@@ -344,14 +507,21 @@ function reselectFromCache() {
 }
 
 function captureScreenshot() {
+  const requestId = ++captureRequestId;
   showLoadingState();
   chrome.runtime.sendMessage({ action: "captureScreen" }, (response) => {
+    if (requestId !== captureRequestId) return;
     if (chrome.runtime.lastError) {
       logger.warn("Runtime error:", chrome.runtime.lastError.message);
       showErrorState("Cannot capture this page");
       return;
     }
-    if (!response || response.error) {
+    if (
+      !response ||
+      response.error ||
+      typeof response.dataUrl !== "string" ||
+      !response.dataUrl.startsWith("data:image/png")
+    ) {
       logger.warn(
         "Capture error:",
         response ? response.error : "No response from background",
@@ -359,16 +529,29 @@ function captureScreenshot() {
       showErrorState("Cannot capture this page");
       return;
     }
-    DOM.previewImage.src = response.dataUrl;
-    DOM.previewImage.onload = () => {
+    let handled = false;
+    const handleLoad = () => {
+      if (handled || requestId !== captureRequestId) return;
+      handled = true;
       setTimeout(() => {
-        extractAndRenderColors(DOM.previewImage);
-      }, 50);
+        if (requestId === captureRequestId) {
+          extractAndRenderColors(DOM.previewImage);
+        }
+      }, 0);
+    };
+    DOM.previewImage.onload = () => {
+      handleLoad();
     };
     DOM.previewImage.onerror = () => {
+      if (requestId !== captureRequestId) return;
+      handled = true;
       logger.error("Error loading screenshot");
       showErrorState("Error loading screenshot");
     };
+    DOM.previewImage.src = response.dataUrl;
+    if (DOM.previewImage.complete && DOM.previewImage.naturalWidth > 0) {
+      handleLoad();
+    }
   });
 }
 
@@ -417,7 +600,7 @@ function init() {
       Settings.SETTINGS.exportFormat = e.target.value;
       Settings.saveSettings(logger);
       const opt = document.getElementById("image-export-options");
-      if (opt) opt.style.display = e.target.value === "png" ? "block" : "none";
+      if (opt) opt.hidden = e.target.value !== "png";
     });
   });
   if (DOM.showHexInExport) {
@@ -452,14 +635,17 @@ function init() {
       const colors = currentPalette.map((rgb) =>
         ColorUtils.formatColor(rgb, Settings.SETTINGS.colorFormat),
       );
-      if (await copyToClipboard(colors.join("\n")))
+      if (await copyToClipboard(colors.join("\n"))) {
         showToast(`${colors.length} colors copied!`);
+      } else {
+        showToast("Could not copy palette");
+      }
     });
   }
   if (DOM.shareButton) {
-    DOM.shareButton.addEventListener("click", () => {
+    DOM.shareButton.addEventListener("click", async () => {
       const ColorUtils = window.ColorUtils;
-      Export.sharePalette(
+      await Export.sharePalette(
         currentPalette,
         ColorUtils,
         copyToClipboard,
@@ -471,52 +657,94 @@ function init() {
   // 3. Eyedropper
   DOM.previewImage.style.cursor = "crosshair";
   DOM.previewImage.addEventListener("click", async (e) => {
-    if (
-      !DOM.previewImage.src ||
-      !DOM.previewImage.complete ||
-      !sharedCanvas ||
-      sharedCanvas.width === 0
-    )
-      return;
     const rect = DOM.previewImage.getBoundingClientRect();
-    const scaleX = DOM.previewImage.naturalWidth / rect.width;
-    const scaleY = DOM.previewImage.naturalHeight / rect.height;
-    const x = Math.floor((e.clientX - rect.left) * scaleX);
-    const y = Math.floor((e.clientY - rect.top) * scaleY);
-    const pixel = sharedCtx.getImageData(x, y, 1, 1).data;
-    const rgb = [pixel[0], pixel[1], pixel[2]];
-    const ColorUtils = window.ColorUtils;
-    const val = ColorUtils.formatColor(rgb, Settings.SETTINGS.colorFormat);
-    if (await copyToClipboard(val))
-      showToast(`${ColorUtils.getColorName(rgb)}: ${val} copied!`);
+    if (rect.width > 0 && rect.height > 0) {
+      keyboardPickerPosition.x = Math.max(
+        0,
+        Math.min(1, (e.clientX - rect.left) / rect.width),
+      );
+      keyboardPickerPosition.y = Math.max(
+        0,
+        Math.min(1, (e.clientY - rect.top) / rect.height),
+      );
+      updateKeyboardPickerCursor();
+    }
+    await sampleAndCopyPixel(e.clientX, e.clientY);
+  });
+  DOM.previewImage.addEventListener("keydown", async (e) => {
+    const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
+    if (movementKeys.has(e.key)) {
+      e.preventDefault();
+      const step = e.shiftKey ? 0.1 : 0.02;
+      if (e.key === "ArrowLeft") keyboardPickerPosition.x -= step;
+      if (e.key === "ArrowRight") keyboardPickerPosition.x += step;
+      if (e.key === "ArrowUp") keyboardPickerPosition.y -= step;
+      if (e.key === "ArrowDown") keyboardPickerPosition.y += step;
+      keyboardPickerPosition.x = Math.max(0, Math.min(1, keyboardPickerPosition.x));
+      keyboardPickerPosition.y = Math.max(0, Math.min(1, keyboardPickerPosition.y));
+      updateKeyboardPickerCursor();
+      return;
+    }
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    const rect = DOM.previewImage.getBoundingClientRect();
+    await sampleAndCopyPixel(
+      rect.left + rect.width * keyboardPickerPosition.x,
+      rect.top + rect.height * keyboardPickerPosition.y,
+    );
   });
 
   // 4. Keyboard Shortcuts
   document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
-    switch (e.key.toLowerCase()) {
-      case "r":
+    trapSettingsFocus(e);
+    if (e.defaultPrevented) return;
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.key === "Escape") {
+      if (isSettingsOpen()) closeSettings();
+      return;
+    }
+    if (isSettingsOpen()) {
+      if (e.altKey && e.code === "KeyS") closeSettings();
+      return;
+    }
+    if (
+      e.target.tagName === "INPUT" ||
+      e.target.tagName === "TEXTAREA" ||
+      e.target.tagName === "SELECT" ||
+      e.target.isContentEditable
+    )
+      return;
+    if (!e.altKey) return;
+    switch (e.code) {
+      case "KeyR":
+        e.preventDefault();
+        e.stopPropagation();
         captureScreenshot();
         break;
-      case "c":
+      case "KeyC":
+        e.preventDefault();
+        e.stopPropagation();
         if (DOM.copyPaletteButton) DOM.copyPaletteButton.click();
         break;
-      case "e":
+      case "KeyE":
+        e.preventDefault();
+        e.stopPropagation();
         DOM.exportButton.click();
         break;
-      case "s":
+      case "KeyS":
+        e.preventDefault();
+        e.stopPropagation();
         if (DOM.settingsOverlay.classList.contains("hidden")) openSettings();
         else closeSettings();
-        break;
-      case "escape":
-        closeSettings();
         break;
     }
   });
 
   // 5. Initial Load
-  Settings.loadSettings(logger).then(() => {
-    Settings.loadPaletteHistory(logger);
+  Promise.all([
+    Settings.loadSettings(logger),
+    Settings.loadPaletteHistory(logger),
+  ]).then(() => {
     Settings.applySettingsToUI(DOM);
     captureScreenshot();
   });
@@ -534,5 +762,13 @@ if (typeof module !== "undefined" && module.exports) {
     CONFIG,
     SETTINGS: typeof Settings !== "undefined" ? Settings.SETTINGS : {},
     currentPalette: () => currentPalette,
+    init,
+    showToast,
+    openSettings,
+    closeSettings,
+    isSettingsOpen,
+    mapPointerToImagePixel,
+    sampleAndCopyPixel,
+    captureScreenshot,
   };
 }

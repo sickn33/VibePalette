@@ -19,11 +19,6 @@ global.chrome = {
   },
 };
 
-// Mock ColorThief
-global.ColorThief = vi.fn().mockImplementation(() => ({
-  getPalette: vi.fn(),
-}));
-
 // Mock Navigator Clipboard
 Object.defineProperty(global.navigator, "clipboard", {
   value: { writeText: vi.fn().mockResolvedValue(true) },
@@ -41,19 +36,22 @@ HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
 
 // Mock DOM
 document.body.innerHTML = `
-  <div id="image-container"></div>
-  <img id="preview-image" />
-  <button id="recapture-button"></button>
+  <div id="image-container">
+    <img id="preview-image" />
+    <span id="eyedropper-cursor" hidden></span>
+    <button id="recapture-button"></button>
+  </div>
   <div id="palette-container"></div>
   <div id="color-grid"></div>
   <button id="export-button"></button>
   <button id="copy-palette-button"></button>
   <button id="share-button"></button>
-  <div id="loading"></div>
-  <div id="error-state"><p class="error-text"></p></div>
+  <div id="loading" tabindex="-1"></div>
+  <div id="error-state" tabindex="-1"><p class="error-text"></p><p class="error-hint"></p></div>
   <div id="toast"><span class="toast-text"></span></div>
+  <div id="status-announcer"></div>
   <button id="settings-button"></button>
-  <div id="settings-overlay"></div>
+  <div id="settings-overlay" class="hidden" hidden></div>
   <button id="settings-close"></button>
   <div id="image-export-options"></div>
   <input id="color-count-slider" />
@@ -70,7 +68,8 @@ global.Settings = require("../settings.js");
 global.Export = require("../export.js");
 global.copyToClipboard = vi.fn();
 
-const { CONFIG, SETTINGS } = require("../popup.js");
+const Popup = require("../popup.js");
+const { CONFIG, SETTINGS } = Popup;
 
 describe("VibePalette Core", () => {
   it("ColorUtils.rgbToHex should convert correctly", () => {
@@ -99,34 +98,119 @@ describe("VibePalette Core", () => {
     );
   });
 
-  it("initEyedropper should work (mocked test)", async () => {
-    // Re-requiring to trigger init code if needed or testing parts
-    const popup = require("../popup.js");
-
-    // Simulate click on image
+  it("maps cover-cropped preview coordinates to the correct source pixel", () => {
     const img = document.getElementById("preview-image");
     Object.defineProperty(img, "naturalWidth", {
-      value: 100,
+      value: 1440,
       configurable: true,
     });
     Object.defineProperty(img, "naturalHeight", {
-      value: 100,
+      value: 900,
       configurable: true,
     });
-    Object.defineProperty(img, "complete", { value: true, configurable: true });
-    img.src =
-      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    img.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 225,
+    });
 
-    // Ensure sharedCtx is mocked
-    global.sharedCtx = {
-      getImageData: vi.fn().mockReturnValue({ data: [255, 0, 0, 255] }),
-    };
-    global.sharedCanvas = { width: 100, height: 100 };
+    expect(Popup.mapPointerToImagePixel(img, 200, 0, "cover")).toEqual({
+      x: 720,
+      y: 45,
+    });
+    expect(Popup.mapPointerToImagePixel(img, 400, 225, "cover")).toEqual({
+      x: 1439,
+      y: 855,
+    });
+  });
 
-    img.dispatchEvent(new MouseEvent("click", { clientX: 10, clientY: 10 }));
+  it("returns focus to the settings trigger after closing the modal", () => {
+    const trigger = document.getElementById("settings-button");
+    const close = document.getElementById("settings-close");
+    trigger.focus();
 
-    // Verify copyToClipboard was called
-    // Since popup.js defines it, we need to spy on it or ensure we're looking at the right one
-    expect(global.copyToClipboard).toBeDefined();
+    Popup.openSettings();
+    expect(document.activeElement).toBe(close);
+    expect(Popup.isSettingsOpen()).toBe(true);
+
+    Popup.closeSettings();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps a newer toast visible for its full duration", () => {
+    vi.useFakeTimers();
+    const toast = document.getElementById("toast");
+
+    Popup.showToast("first");
+    vi.advanceTimersByTime(1500);
+    Popup.showToast("second");
+    vi.advanceTimersByTime(600);
+    expect(toast.classList.contains("show")).toBe(true);
+
+    vi.advanceTimersByTime(1400);
+    expect(toast.classList.contains("show")).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("ignores an older capture response that arrives last", () => {
+    const callbacks = [];
+    chrome.runtime.sendMessage.mockImplementation((message, callback) => {
+      callbacks.push(callback);
+    });
+
+    Popup.captureScreenshot();
+    Popup.captureScreenshot();
+    callbacks[1]({ dataUrl: "data:image/png;base64,TkVX" });
+    const latest = document.getElementById("preview-image").src;
+    callbacks[0]({ dataUrl: "data:image/png;base64,T0xE" });
+
+    expect(document.getElementById("preview-image").src).toBe(latest);
+    expect(latest).toContain("TkVX");
+  });
+
+  it("initializes modifier shortcuts, keyboard picker, and focus-safe recapture", async () => {
+    chrome.runtime.sendMessage.mockReset();
+    chrome.storage.sync.get.mockResolvedValue({});
+    chrome.storage.local.get.mockResolvedValue({});
+    const overlay = document.getElementById("settings-overlay");
+    overlay.hidden = true;
+    overlay.className = "hidden";
+
+    Popup.init();
+    await Promise.resolve();
+    await Promise.resolve();
+    chrome.runtime.sendMessage.mockClear();
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "r", code: "KeyR", bubbles: true }),
+    );
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "r",
+      code: "KeyR",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(shortcut);
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledOnce();
+    expect(shortcut.defaultPrevented).toBe(true);
+
+    const image = document.getElementById("preview-image");
+    image.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ArrowRight",
+        code: "ArrowRight",
+        bubbles: true,
+      }),
+    );
+    expect(document.getElementById("eyedropper-cursor").style.left).toBe("52%");
+
+    const recapture = document.getElementById("recapture-button");
+    recapture.focus();
+    recapture.click();
+    expect(document.activeElement).toBe(document.getElementById("loading"));
   });
 });

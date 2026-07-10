@@ -1,14 +1,36 @@
 {
   "name": "vibepalette",
-  "version": "2.0.0",
-  "description": "**VibePalette** is a Chrome Extension that lets you extract beautiful color palettes from any image or website on your screen.",
+  "version": "2.0.1",
+  "description": "A Chrome and Edge extension for extracting export-ready color palettes from the visible tab.",
   "main": "background.js",
-  "directories": {
-    "lib": "lib"
-  },
   "scripts": {
-    "test": "vitest run tests/"
+    "test": "vitest run tests/",
+    "test:coverage": "vitest run tests/ --coverage",
+    "validate:extension": "node scripts/validate-extension.mjs",
+    "check": "npm run validate:extension && npm run test:coverage",
+    "package:extension": "bash scripts/package-extension.sh"
   },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "background.js",
+    "color-utils.js",
+    "export.js",
+    "fonts/",
+    "icons/icon16.png",
+    "icons/icon48.png",
+    "icons/icon128.png",
+    "LICENSE",
+    "manifest.json",
+    "popup.html",
+    "popup.js",
+    "PRIVACY.md",
+    "README.md",
+    "settings.js",
+    "style.css",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sickn33/VibePalette.git"
@@ -21,7 +43,8 @@
   },
   "homepage": "https://github.com/sickn33/VibePalette#readme",
   "devDependencies": {
-    "jsdom": "^27.0.1",
-    "vitest": "^3.2.6"
+    "@vitest/coverage-v8": "^3.2.7",
+    "jsdom": "^27.4.0",
+    "vitest": "^3.2.7"
   }
 }

@@ -37,6 +37,25 @@ Ship VibePalette 2.0.0 as a public-ready extension update.
 - [x] Update README, changelog, and docs for release 2.0.0.
 - [x] Verify tests, audit, and unpacked browser smoke.
 
+### Phase 6: Full Reliability and Compliance Audit [x]
+
+- [x] Validate settings and palette-history schemas.
+- [x] Serialize history writes and order initialization safely.
+- [x] Prevent stale capture callbacks from overwriting newer captures.
+- [x] Correct eyedropper crop coordinates and add keyboard parity.
+- [x] Bound PNG export memory and handle async export failures.
+- [x] Remediate WCAG AA semantics, contrast, focus, reflow, motion, and status.
+- [x] Remove unused third-party runtime code and add font notices.
+- [x] Add privacy disclosure, deterministic packaging, and CI.
+- [x] Replace weak popup assertions with behavioral regression tests.
+
+### Product Decision: Expense Tracking [ ]
+
+- [ ] Confirm whether the expense-tracking request targets another repository or
+  a new product. VibePalette has no financial domain model, so implementing
+  transactions, accounts, budgets, categories, recurring expenses, import, and
+  reports would be a separate product definition rather than a safe patch.
+
 ## Errors Encountered
 
 | Error | Attempt | Resolution |

@@ -9,7 +9,7 @@
 const memoize = (fn, maxCacheSize = 500) => {
   const cache = new Map();
   return (...args) => {
-    const key = args.join(",");
+    const key = JSON.stringify(args);
     if (cache.has(key)) {
       return cache.get(key);
     }
@@ -21,6 +21,12 @@ const memoize = (fn, maxCacheSize = 500) => {
     cache.set(key, result);
     return result;
   };
+};
+
+const normalizeRgbChannel = (value) => {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(0, Math.min(255, Math.round(numeric)));
 };
 
 /**
@@ -139,23 +145,7 @@ const NAMED_COLORS = [
 function findNearestColor(rgb, threshold = 28) {
   let minDist = Infinity;
   let bestName = null;
-  // Pre-calculate squared threshold for performance
-  const thresholdSq = threshold * threshold;
-
   for (const named of NAMED_COLORS) {
-    // Squared Euclidean distance (avoid sqrt for perf)
-    const rDiff = rgb[0] - named.rgb[0];
-    const gDiff = rgb[1] - named.rgb[1];
-    const bDiff = rgb[2] - named.rgb[2];
-    const distSq = 2 * rDiff * rDiff + 4 * gDiff * gDiff + 3 * bDiff * bDiff; // Using same weighting as colorDistance
-
-    // Note: colorDistance uses weighting factors 2, 4, 3.
-    // Standard Euclidean is 1, 1, 1.
-    // Weighted is better for human perception.
-    // However, colorDistance returns sqrt.
-    // Squaring the weighted sum gives us something comparable to threshold^2 * (some factor).
-    // Let's just use the existing colorDistance function for simplicity and consistency.
-
     const d = colorDistance(rgb, named.rgb);
     if (d < minDist) {
       minDist = d;
@@ -171,6 +161,9 @@ function findNearestColor(rgb, threshold = 28) {
  * Converts RGB values to HSL.
  */
 const rgbToHsl = memoize((r, g, b) => {
+  r = normalizeRgbChannel(r);
+  g = normalizeRgbChannel(g);
+  b = normalizeRgbChannel(b);
   const rNorm = r / 255;
   const gNorm = g / 255;
   const bNorm = b / 255;
@@ -207,7 +200,7 @@ const rgbToHsl = memoize((r, g, b) => {
  * Converts RGB values to a Hex color string.
  */
 function rgbToHex(r, g, b) {
-  const toHex = (n) => n.toString(16).padStart(2, "0");
+  const toHex = (n) => normalizeRgbChannel(n).toString(16).padStart(2, "0");
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
 }
 
@@ -215,7 +208,7 @@ function rgbToHex(r, g, b) {
  * Converts RGB values to an RGB string.
  */
 function rgbToRgbString(r, g, b) {
-  return `rgb(${r}, ${g}, ${b})`;
+  return `rgb(${normalizeRgbChannel(r)}, ${normalizeRgbChannel(g)}, ${normalizeRgbChannel(b)})`;
 }
 
 /**
@@ -567,24 +560,46 @@ function selectDiversePalette(colors, count, options = {}) {
  */
 function extractPalette(ctx, width, height, config = {}) {
   const {
-    GRID_COLS = 10,
-    GRID_ROWS = 8,
+    GRID_COLS: requestedGridCols = 10,
+    GRID_ROWS: requestedGridRows = 8,
     SKY_START_Y_RATIO = 0.15,
     SKY_END_Y_RATIO = 0.35,
   } = config;
 
-  const cellWidth = Math.floor(width / GRID_COLS);
-  const cellHeight = Math.floor(height / GRID_ROWS);
+  width = Math.floor(Number(width));
+  height = Math.floor(Number(height));
+  if (
+    !ctx ||
+    typeof ctx.getImageData !== "function" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width < 1 ||
+    height < 1
+  ) {
+    return [];
+  }
+
+  const gridCols = Math.max(
+    1,
+    Math.min(width, Math.floor(Number(requestedGridCols)) || 10),
+  );
+  const gridRows = Math.max(
+    1,
+    Math.min(height, Math.floor(Number(requestedGridRows)) || 8),
+  );
+
+  const cellWidth = Math.floor(width / gridCols);
+  const cellHeight = Math.floor(height / gridRows);
   const globalBins = new Map();
   const centerBins = new Map();
   const centerWinners = [];
   const cellWinners = [];
   let totalSamples = 0;
   let centerSamples = 0;
-  const centerColStart = Math.floor(GRID_COLS * 0.3);
-  const centerColEnd = Math.ceil(GRID_COLS * 0.7);
-  const centerRowStart = Math.floor(GRID_ROWS * 0.25);
-  const centerRowEnd = Math.ceil(GRID_ROWS * 0.75);
+  const centerColStart = Math.floor(gridCols * 0.3);
+  const centerColEnd = Math.ceil(gridCols * 0.7);
+  const centerRowStart = Math.floor(gridRows * 0.25);
+  const centerRowEnd = Math.ceil(gridRows * 0.75);
 
   const quantize = (value) => Math.max(0, Math.min(15, value >> 4));
   const binKey = (r, g, b) => `${quantize(r)},${quantize(g)},${quantize(b)}`;
@@ -610,12 +625,12 @@ function extractPalette(ctx, width, height, config = {}) {
     return dominance * (0.78 + hsl.s * 0.32 + lightnessBalance * 0.12);
   };
 
-  for (let row = 0; row < GRID_ROWS; row++) {
-    for (let col = 0; col < GRID_COLS; col++) {
+  for (let row = 0; row < gridRows; row++) {
+    for (let col = 0; col < gridCols; col++) {
       const x = col * cellWidth;
       const y = row * cellHeight;
-      const w = col === GRID_COLS - 1 ? width - x : cellWidth;
-      const h = row === GRID_ROWS - 1 ? height - y : cellHeight;
+      const w = col === gridCols - 1 ? width - x : cellWidth;
+      const h = row === gridRows - 1 ? height - y : cellHeight;
       const imageData = ctx.getImageData(x, y, w, h);
       const pixels = imageData.data;
       const cellBins = new Map();
@@ -674,7 +689,7 @@ function extractPalette(ctx, width, height, config = {}) {
     .map(binToRgb);
 
   // Corners keep page/background colors that broad histograms sometimes blend.
-  const cornerSize = Math.floor(Math.min(width, height) * 0.1);
+  const cornerSize = Math.max(1, Math.floor(Math.min(width, height) * 0.1));
   const corners = [
     { x: 0, y: 0 },
     { x: width - cornerSize, y: 0 },
@@ -704,14 +719,30 @@ function extractPalette(ctx, width, height, config = {}) {
   });
 
   // Sky/top-band sampling catches common photo gradients without overweighting noise.
-  const skyStartY = Math.floor(height * SKY_START_Y_RATIO);
-  const skyEndY = Math.floor(height * SKY_END_Y_RATIO);
-  const skyCellWidth = Math.floor(width / 8);
+  const normalizeRatio = (value, fallback) => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric)
+      ? Math.max(0, Math.min(1, numeric))
+      : fallback;
+  };
+  const skyStartRatio = normalizeRatio(SKY_START_Y_RATIO, 0.15);
+  const skyEndRatio = Math.max(
+    skyStartRatio,
+    normalizeRatio(SKY_END_Y_RATIO, 0.35),
+  );
+  const skyStartY = Math.min(height - 1, Math.floor(height * skyStartRatio));
+  const skyEndY = Math.max(
+    skyStartY + 1,
+    Math.min(height, Math.floor(height * skyEndRatio)),
+  );
   for (let col = 0; col < 8; col++) {
+    const skyStartX = Math.floor((col * width) / 8);
+    const skyEndX = Math.floor(((col + 1) * width) / 8);
+    if (skyEndX <= skyStartX) continue;
     const pixels = ctx.getImageData(
-      col * skyCellWidth,
+      skyStartX,
       skyStartY,
-      skyCellWidth,
+      skyEndX - skyStartX,
       skyEndY - skyStartY,
     ).data;
     let bestPixel = null,

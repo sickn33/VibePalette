@@ -6,6 +6,7 @@ The VibePalette project has been organized for better maintainability and clarit
 
 ```text
 VibePalette/
+├── .github/workflows/ # Continuous verification and packaged artifact build
 ├── archives/          # Older version ZIPs (v1.1.0, v1.2.0)
 ├── docs/              # Project documentation, research, and progress logs
 │   ├── findings.md    # Technical discoveries and research
@@ -13,7 +14,7 @@ VibePalette/
 │   └── task_plan.md   # Current and future task planning
 ├── fonts/             # Bundled UI/export fonts
 ├── icons/             # Chrome Extension icons and source assets
-├── lib/               # Third-party libraries (e.g., Color Thief)
+├── scripts/           # Extension validation and deterministic packaging
 ├── tests/             # Automated test suites and real-image fixtures
 ├── background.js      # Chrome Extension background worker
 ├── color-utils.js     # Color conversion, naming, extraction, and ranking
@@ -24,6 +25,8 @@ VibePalette/
 ├── settings.js        # Settings and palette history persistence
 ├── style.css          # Extension styling
 ├── CHANGELOG.md       # Release notes
+├── PRIVACY.md         # User-data and permission disclosure
+├── THIRD_PARTY_NOTICES.md # Bundled font attribution
 ├── package.json       # Node.js dependencies and scripts
 ├── vitest.config.js   # Testing configuration
 └── README.md          # Project overview
@@ -38,6 +41,8 @@ VibePalette/
 - Relocated and consolidated icons.
 - Updated `package.json` to reflect the new test structure.
 - Added v2.0.0 release documentation, real-image fixtures, and runtime helper modules.
+- Removed the unused bundled ColorThief runtime after extraction moved fully to
+  `color-utils.js`.
 
 ## How to Maintain
 

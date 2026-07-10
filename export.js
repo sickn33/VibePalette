@@ -6,23 +6,30 @@
 /**
  * Main export function - dispatches to appropriate format
  */
-function exportPalette(currentPalette, SETTINGS, DOM, showToast) {
-  if (currentPalette.length === 0) {
+async function exportPalette(currentPalette, SETTINGS, DOM, showToast) {
+  if (!Array.isArray(currentPalette) || currentPalette.length === 0) {
     showToast("No palette to export");
-    return;
+    return false;
   }
 
-  switch (SETTINGS.exportFormat) {
-    case "css":
-      exportAsCSS(currentPalette, SETTINGS, showToast);
-      break;
-    case "json":
-      exportAsJSON(currentPalette, showToast);
-      break;
-    case "png":
-    default:
-      exportPaletteImage(currentPalette, DOM, showToast, SETTINGS);
-      break;
+  try {
+    switch (SETTINGS.exportFormat) {
+      case "css":
+        await exportAsCSS(currentPalette, SETTINGS, showToast);
+        break;
+      case "json":
+        exportAsJSON(currentPalette, showToast);
+        break;
+      case "png":
+      default:
+        await exportPaletteImage(currentPalette, DOM, showToast, SETTINGS);
+        break;
+    }
+    return true;
+  } catch (error) {
+    console.error("[VibePalette] Export failed:", error);
+    showToast("Could not export palette");
+    return false;
   }
 }
 
@@ -45,9 +52,16 @@ async function sharePalette(
   );
   const coolorsUrl = `https://coolors.co/${hexColors.join("-")}`;
 
-  const success = await copyToClipboard(coolorsUrl);
+  let success = false;
+  try {
+    success = await copyToClipboard(coolorsUrl);
+  } catch {
+    success = false;
+  }
   if (success) {
     showToast("Palette URL copied!");
+  } else {
+    showToast("Could not copy palette URL");
   }
 
   return coolorsUrl;
@@ -128,8 +142,9 @@ function downloadTextFile(content, filename, mimeType) {
 }
 
 function getImageDrawRegion(img) {
-  const width = img.naturalWidth;
-  const height = img.naturalHeight;
+  const width = Math.floor(Number(img?.naturalWidth));
+  const height = Math.floor(Number(img?.naturalHeight));
+  if (width < 1 || height < 1) return { sx: 0, sy: 0, sw: 0, sh: 0 };
   const probe = document.createElement("canvas");
   const probeWidth = Math.min(360, width);
   const scale = probeWidth / width;
@@ -210,7 +225,13 @@ async function exportPaletteImage(
     return;
   }
 
-  await document.fonts.ready;
+  if (document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Font loading failure should not block an otherwise valid export.
+    }
+  }
 
   const ColorUtils = window.ColorUtils;
   const WA_CREAM = "#FDF5E6";
@@ -223,8 +244,20 @@ async function exportPaletteImage(
   const img = DOM.previewImage;
   const imgW = img.naturalWidth;
   const imgH = img.naturalHeight;
+  if (!ctx || imgW < 1 || imgH < 1) {
+    throw new Error("The preview image is not ready to export");
+  }
   const imageRegion = getImageDrawRegion(img);
-  const drawW = imgW;
+  if (imageRegion.sw < 1 || imageRegion.sh < 1) {
+    throw new Error("The preview image has no drawable area");
+  }
+  const MAX_EXPORT_IMAGE_DIMENSION = 2400;
+  const exportScale = Math.min(
+    1,
+    MAX_EXPORT_IMAGE_DIMENSION / imgW,
+    MAX_EXPORT_IMAGE_DIMENSION / imageRegion.sh,
+  );
+  const drawW = Math.max(1, Math.round(imgW * exportScale));
   const drawH = Math.round(imageRegion.sh * (drawW / imageRegion.sw));
 
   const MAX_COLS = 7;
@@ -239,21 +272,25 @@ async function exportPaletteImage(
     colsPerRow = Math.ceil(numColors / numRows);
   }
 
-  const padding = Math.floor(imgW * 0.06);
-  const titleSpace = Math.floor(imgW * 0.12);
+  const padding = Math.floor(drawW * 0.06);
+  const titleSpace = Math.floor(drawW * 0.12);
   const blockGap = 12;
 
   const blockWidth = Math.floor(
-    (imgW - (colsPerRow - 1) * blockGap) / colsPerRow,
+    (drawW - (colsPerRow - 1) * blockGap) / colsPerRow,
   );
   const blockHeight = Math.floor(blockWidth * 1.2);
   const labelSpace = SETTINGS.showHexInExport ? 150 : 90;
   const rowHeight = blockHeight + labelSpace;
   const footerSpace = 60;
 
-  const canvasWidth = imgW + padding * 2;
+  const canvasWidth = drawW + padding * 2;
   const canvasHeight =
     drawH + padding + titleSpace + numRows * rowHeight + footerSpace;
+  const MAX_EXPORT_PIXELS = 12_000_000;
+  if (canvasWidth * canvasHeight > MAX_EXPORT_PIXELS) {
+    throw new Error("The generated image exceeds the safe export size");
+  }
 
   canvas.width = canvasWidth;
   canvas.height = canvasHeight;
@@ -283,7 +320,7 @@ async function exportPaletteImage(
 
   ctx.fillStyle = WA_BROWN;
   ctx.textAlign = "center";
-  const titleFontSize = Math.max(28, Math.floor(imgW * 0.04));
+  const titleFontSize = Math.max(28, Math.floor(drawW * 0.04));
   ctx.font = `italic ${titleFontSize}px "Poiret One", cursive, serif`;
   ctx.fillText(
     "A VibePalette Collection",
@@ -345,11 +382,24 @@ async function exportPaletteImage(
     canvas.height - 25,
   );
 
-  const dataUrl = canvas.toDataURL("image/png");
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (result) =>
+        result ? resolve(result) : reject(new Error("PNG encoding failed")),
+      "image/png",
+    );
+  });
+  const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.download = `vibepalette-collector-no${Date.now()}.png`;
-  link.href = dataUrl;
-  link.click();
+  link.href = objectUrl;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    document.body.removeChild(link);
+    URL.revokeObjectURL(objectUrl);
+  }
   showToast("Collection Exported!");
 }
 

@@ -1,6 +1,6 @@
 # VibePalette
 
-**VibePalette 2.0.0** is a Chrome/Edge extension for capturing the current tab
+**VibePalette 2.0.1** is a Chrome/Edge extension for capturing the current tab
 and extracting polished, export-ready color palettes.
 
 ![VibePalette logo](icons/icon128.png)
@@ -23,10 +23,10 @@ and extracting polished, export-ready color palettes.
   - Choose formats (HEX, RGB, HSL)
   - Auto, dark, and light themes
 - ⌨️ **Keyboard Shortcuts**:
-  - `R`: Recapture
-  - `C`: Copy all colors
-  - `E`: Export
-  - `S`: Settings
+  - `Alt+R`: Recapture
+  - `Alt+C`: Copy all colors
+  - `Alt+E`: Export
+  - `Alt+S`: Settings
 
 ## Installation
 
@@ -40,10 +40,10 @@ and extracting polished, export-ready color palettes.
 ## Technologies
 
 - **Vanilla JavaScript** (No heavy frameworks)
-- **ColorThief + custom palette heuristics** (candidate extraction and ranking)
+- **Custom palette heuristics** (candidate extraction and ranking)
 - **HTML5 Canvas** (for image processing)
 - **Vitest & JSDOM** (for automated testing)
-- **ImageMagick** (optional local dependency for real-image regression tests)
+- **ImageMagick** (optional locally and required by CI for real-image regressions)
 
 ## Project Structure
 
@@ -51,7 +51,6 @@ and extracting polished, export-ready color palettes.
 - `popup.*`: Main extension interface and capture flow.
 - `settings.js`: Settings persistence and theme state.
 - `export.js`: PNG, CSS, JSON, and share export helpers.
-- `lib/`: Third-party dependencies.
 - `fonts/`: Bundled export/UI fonts.
 - `icons/`: Extension assets.
 - `tests/`: Automated unit, popup, manifest, simulation, and real-image tests.
@@ -63,12 +62,29 @@ To run tests:
 
 ```bash
 npm install
-npm test
+npm run check
 ```
+
+To create a validated unpacked-store ZIP in `dist/`:
+
+```bash
+npm run package:extension
+```
+
+The packaging command uses an explicit runtime allowlist and verifies the
+archive, manifest references, permissions, icons, and distribution notices.
+The full check also enforces measured statement/line, branch, and function
+coverage thresholds for the runtime modules.
+
+## Privacy
+
+Screenshots are processed in the popup and are not stored or transmitted.
+VibePalette stores only preferences and a five-entry color history. See
+[PRIVACY.md](PRIVACY.md) for the complete data and permission disclosure.
 
 ## Release
 
-Current release: **2.0.0**.
+Current release: **2.0.1**.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
