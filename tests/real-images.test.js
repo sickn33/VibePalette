@@ -3,14 +3,14 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  extractPalette,
+  extractPaletteCandidates,
   deduplicateColors,
   filterExtremeColors,
   selectDiversePalette,
   rgbToHex,
   rgbToHsl,
   getColorFamily,
-  colorDistance,
+  oklabDistance,
 } = require("../color-utils.js");
 
 const FIXTURE_DIR = path.join(__dirname, "fixtures", "real-images");
@@ -65,28 +65,9 @@ function decodeImage(file) {
   return { width, height, data };
 }
 
-function contextFromImage(image) {
-  return {
-    getImageData(sx, sy, sw, sh) {
-      const data = new Uint8ClampedArray(sw * sh * 4);
-      for (let y = 0; y < sh; y++) {
-        const sourceStart = ((sy + y) * image.width + sx) * 4;
-        const sourceEnd = sourceStart + sw * 4;
-        data.set(image.data.slice(sourceStart, sourceEnd), y * sw * 4);
-      }
-      return { data, width: sw, height: sh };
-    },
-  };
-}
-
 function extractRealImagePalette(name) {
   const image = decodeImage(path.join(FIXTURE_DIR, name));
-  const raw = extractPalette(
-    contextFromImage(image),
-    image.width,
-    image.height,
-    EXTRACT_CONFIG,
-  );
+  const raw = extractPaletteCandidates(image, EXTRACT_CONFIG);
   const deduplicated = deduplicateColors(raw, 20);
   let filtered = filterExtremeColors(deduplicated, 246, 12);
   if (filtered.length < 8) filtered = deduplicated;
@@ -107,7 +88,7 @@ function minimumDistance(palette) {
   let minDistance = Infinity;
   for (let i = 0; i < palette.length; i++) {
     for (let j = i + 1; j < palette.length; j++) {
-      minDistance = Math.min(minDistance, colorDistance(palette[i], palette[j]));
+      minDistance = Math.min(minDistance, oklabDistance(palette[i], palette[j]));
     }
   }
   return minDistance;
@@ -152,7 +133,7 @@ describeRealImages("real image palette extraction", () => {
       expect(raw.length).toBeGreaterThanOrEqual(80);
       expect(palette).toHaveLength(8);
       expect(new Set(hexValues).size).toBe(hexValues.length);
-      expect(minimumDistance(palette)).toBeGreaterThan(30);
+      expect(minimumDistance(palette)).toBeGreaterThan(0.034 * 0.65);
 
       for (const family of testCase.requiredFamilies) {
         expect(families.has(family)).toBe(true);

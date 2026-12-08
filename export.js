@@ -1,6 +1,6 @@
 /**
  * VIBEPALETTE - EXPORT & SHARING
- * Handles palette exports to various formats (Image, CSS, JSON)
+ * Handles palette exports to images, stylesheets, and JSON.
  */
 
 /**
@@ -18,12 +18,17 @@ async function exportPalette(currentPalette, SETTINGS, DOM, showToast) {
         await exportAsCSS(currentPalette, SETTINGS, showToast);
         break;
       case "json":
-        exportAsJSON(currentPalette, showToast);
+        exportAsJSON(currentPalette, showToast, SETTINGS);
+        break;
+      case "tailwind":
+        await exportAsTailwind(currentPalette, SETTINGS, showToast);
+        break;
+      case "dtcg":
+        exportAsDTCG(currentPalette, showToast);
         break;
       case "png":
       default:
-        await exportPaletteImage(currentPalette, DOM, showToast, SETTINGS);
-        break;
+        return await exportPaletteImage(currentPalette, DOM, showToast, SETTINGS);
     }
     return true;
   } catch (error) {
@@ -73,13 +78,12 @@ async function sharePalette(
 async function exportAsCSS(currentPalette, SETTINGS, showToast) {
   const ColorUtils = window.ColorUtils;
   const varNames = ColorUtils.generateCSSVarNames(currentPalette);
+  const values = currentPalette.map((rgb) => ColorUtils.formatColor(rgb, SETTINGS.colorFormat));
   const lines = ["/* VibePalette - Extracted Colors */"];
   lines.push(":root {");
 
-  currentPalette.forEach((rgb, index) => {
-    const colorValue = ColorUtils.formatColor(rgb, SETTINGS.colorFormat);
-    const varName = varNames[index];
-    lines.push(`  --${varName}: ${colorValue};`);
+  values.forEach((value, index) => {
+    lines.push(`  --${varNames[index]}: ${value};`);
   });
 
   lines.push("}");
@@ -87,35 +91,52 @@ async function exportAsCSS(currentPalette, SETTINGS, showToast) {
   lines.push("");
   lines.push("/* Numbered aliases for programmatic access */");
   lines.push(":root {");
-  currentPalette.forEach((rgb, index) => {
-    const colorValue = ColorUtils.formatColor(rgb, SETTINGS.colorFormat);
-    lines.push(`  --palette-${index + 1}: ${colorValue};`);
+  values.forEach((value, index) => {
+    lines.push(`  --palette-${index + 1}: ${value};`);
   });
   lines.push("}");
 
-  const css = lines.join("\n");
-  const copied = await window.copyToClipboard(css);
+  await exportStylesheet(lines.join("\n"), `vibepalette-${Date.now()}.css`, "CSS", showToast);
+}
 
-  downloadTextFile(css, `vibepalette-${Date.now()}.css`, "text/css");
+async function exportAsTailwind(currentPalette, SETTINGS, showToast) {
+  const declarations = currentPalette.map((rgb, index) => {
+    const color = window.ColorUtils.formatColor(rgb, SETTINGS.colorFormat);
+    return `  --color-palette-${index + 1}: ${color};`;
+  });
+  const css = ["@theme {", ...declarations, "}"].join("\n");
+  await exportStylesheet(css, `vibepalette-${Date.now()}.tailwind.css`, "Tailwind CSS", showToast);
+}
 
-  if (copied) {
-    showToast("CSS copied & downloaded!");
-  } else {
-    showToast("CSS exported!");
+async function exportStylesheet(css, filename, label, showToast) {
+  let copied = false;
+  try {
+    copied = await window.copyToClipboard(css);
+  } catch {
+    // The download can still succeed when clipboard access is denied.
   }
+  downloadTextFile(css, filename, "text/css");
+  showToast(copied ? `${label} copied & downloaded!` : `${label} exported!`);
 }
 
 /**
  * Export palette as JSON
  */
-function exportAsJSON(currentPalette, showToast) {
+function exportAsJSON(currentPalette, showToast, SETTINGS = {}) {
   const ColorUtils = window.ColorUtils;
-  const colors = currentPalette.map((rgb, index) => ({
-    index: index + 1,
-    hex: ColorUtils.rgbToHex(rgb[0], rgb[1], rgb[2]),
-    rgb: { r: rgb[0], g: rgb[1], b: rgb[2] },
-    hsl: ColorUtils.rgbToHsl(rgb[0], rgb[1], rgb[2]),
-  }));
+  const colors = currentPalette.map((rgb, index) => {
+    const [r, g, b] = rgb;
+    const color = {
+      index: index + 1,
+      hex: ColorUtils.rgbToHex(r, g, b),
+      rgb: { r, g, b },
+      hsl: ColorUtils.rgbToHsl(r, g, b),
+    };
+    if (SETTINGS.colorFormat === "oklch") {
+      color.oklch = ColorUtils.formatColor(rgb, "oklch");
+    }
+    return color;
+  });
 
   const json = JSON.stringify(
     { colors, exportedAt: new Date().toISOString() },
@@ -126,89 +147,201 @@ function exportAsJSON(currentPalette, showToast) {
   showToast("JSON exported!");
 }
 
+function exportAsDTCG(currentPalette, showToast) {
+  const tokens = Object.fromEntries(currentPalette.map(([r, g, b], index) => [
+    `palette-${index + 1}`,
+    {
+      $type: "color",
+      $value: {
+        colorSpace: "srgb",
+        components: [r / 255, g / 255, b / 255],
+        hex: window.ColorUtils.rgbToHex(r, g, b),
+      },
+    },
+  ]));
+  downloadTextFile(
+    JSON.stringify(tokens, null, 2),
+    `vibepalette-${Date.now()}.tokens.json`,
+    "application/json",
+  );
+  showToast("Design tokens exported!");
+}
+
 /**
  * Download a text file
  */
 function downloadTextFile(content, filename, mimeType) {
-  const blob = new Blob([content], { type: mimeType });
+  downloadBlob(new Blob([content], { type: mimeType }), filename);
+}
+
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
+  try {
+    downloadUrl(url, filename);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function downloadUrl(url, filename) {
   const link = document.createElement("a");
   link.download = filename;
   link.href = url;
   document.body.appendChild(link); // Append for cross-browser safety
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  try {
+    link.click();
+  } finally {
+    document.body.removeChild(link);
+  }
 }
 
 function getImageDrawRegion(img) {
   const width = Math.floor(Number(img?.naturalWidth));
   const height = Math.floor(Number(img?.naturalHeight));
-  if (width < 1 || height < 1) return { sx: 0, sy: 0, sw: 0, sh: 0 };
-  const probe = document.createElement("canvas");
-  const probeWidth = Math.min(360, width);
-  const scale = probeWidth / width;
+  if (!(width > 0 && height > 0)) return { sx: 0, sy: 0, sw: 0, sh: 0 };
+
+  const fullFrame = { sx: 0, sy: 0, sw: width, sh: height };
+  const maxProbeDimension = 360;
+  const scale = Math.min(1, maxProbeDimension / width, maxProbeDimension / height);
+  const probeWidth = Math.max(1, Math.round(width * scale));
   const probeHeight = Math.max(1, Math.round(height * scale));
+  const probe = document.createElement("canvas");
   probe.width = probeWidth;
   probe.height = probeHeight;
 
   const probeCtx = probe.getContext("2d", { willReadFrequently: true });
-  if (!probeCtx?.getImageData) return { sx: 0, sy: 0, sw: width, sh: height };
+  if (!probeCtx?.getImageData) return fullFrame;
 
   try {
     probeCtx.drawImage(img, 0, 0, probeWidth, probeHeight);
-    const data = probeCtx.getImageData(0, 0, probeWidth, probeHeight).data;
-    const corner = [data[0], data[1], data[2]];
-    const isBorder = (offset) => {
-      const r = data[offset];
-      const g = data[offset + 1];
-      const b = data[offset + 2];
-      const a = data[offset + 3];
-      if (a < 128) return true;
-      const brightness = (r + g + b) / 3;
-      const dr = r - corner[0];
-      const dg = g - corner[1];
-      const db = b - corner[2];
-      return brightness < 18 || Math.sqrt(dr * dr + dg * dg + db * db) < 28;
-    };
-    const rowHasContent = (y) => {
-      let content = 0;
-      for (let x = 0; x < probeWidth; x++) {
-        if (!isBorder((y * probeWidth + x) * 4)) content++;
+    const { data } = probeCtx.getImageData(0, 0, probeWidth, probeHeight);
+    const matches = (offset, reference) => {
+      if (data[offset + 3] < 128 || data[reference + 3] < 128) {
+        return data[offset + 3] < 128 && data[reference + 3] < 128;
       }
-      return content / probeWidth > 0.08;
-    };
-    const colHasContent = (x) => {
-      let content = 0;
-      for (let y = 0; y < probeHeight; y++) {
-        if (!isBorder((y * probeWidth + x) * 4)) content++;
-      }
-      return content / probeHeight > 0.08;
+      const dr = data[offset] - data[reference];
+      const dg = data[offset + 1] - data[reference + 1];
+      const db = data[offset + 2] - data[reference + 2];
+      return dr * dr + dg * dg + db * db < 28 ** 2;
     };
 
-    let top = 0,
-      bottom = probeHeight - 1,
-      left = 0,
-      right = probeWidth - 1;
-    while (top < bottom && !rowHasContent(top)) top++;
-    while (bottom > top && !rowHasContent(bottom)) bottom--;
-    while (left < right && !colHasContent(left)) left++;
-    while (right > left && !colHasContent(right)) right--;
+    const borderDepth = (start, lineStep, pixelStep, lineCount, lineLength, reference) => {
+      if (lineLength < 3) return 0;
+      // Check points along each edge against the candidate border color.
+      const sampleCount = Math.min(5, lineLength);
+      for (let sample = 0; sample < sampleCount; sample++) {
+        const pixel = Math.floor((sample + 0.5) * lineLength / sampleCount);
+        if (!matches(start + pixel * pixelStep, reference)) return 0;
+      }
 
-    const cropWidth = right - left + 1;
-    const cropHeight = bottom - top + 1;
-    if ((cropWidth * cropHeight) / (probeWidth * probeHeight) > 0.92) {
-      return { sx: 0, sy: 0, sw: width, sh: height };
+      for (let line = 0; line < lineCount; line++) {
+        let differentPixels = 0;
+        for (let pixel = 0; pixel < lineLength; pixel++) {
+          const offset = start + line * lineStep + pixel * pixelStep;
+          if (!matches(offset, reference)) differentPixels++;
+        }
+        if (differentPixels / lineLength > 0.08) return line;
+      }
+      // This edge color extends across the image, so no content boundary was found.
+      return 0;
+    };
+
+    const stride = probeWidth * 4;
+    const horizontalColor = Math.floor(probeWidth / 2) * 4;
+    const verticalColor = Math.floor(probeHeight / 2) * stride;
+    const topDepth = borderDepth(0, stride, 4, probeHeight, probeWidth, horizontalColor);
+    const bottomDepth = borderDepth(
+      (probeHeight - 1) * stride, -stride, 4, probeHeight, probeWidth, horizontalColor,
+    );
+    const leftDepth = borderDepth(0, 4, stride, probeWidth, probeHeight, verticalColor);
+    const rightDepth = borderDepth(
+      (probeWidth - 1) * 4, -4, stride, probeWidth, probeHeight, verticalColor,
+    );
+
+    const hasHorizontalPair = topDepth > 0 && bottomDepth > 0;
+    const hasVerticalPair = leftDepth > 0 && rightDepth > 0;
+    if (hasHorizontalPair && hasVerticalPair) {
+      if (!matches(horizontalColor, verticalColor)) return fullFrame;
+    } else {
+      // Allow one probe pixel of rounding for centered bars.
+      const hasLetterbox = hasHorizontalPair && Math.abs(topDepth - bottomDepth) <= 1;
+      const hasPillarbox = hasVerticalPair && Math.abs(leftDepth - rightDepth) <= 1;
+      if (!hasLetterbox && !hasPillarbox) return fullFrame;
     }
+
+    const top = hasHorizontalPair ? topDepth : 0;
+    const bottom = probeHeight - (hasHorizontalPair ? bottomDepth : 0);
+    const left = hasVerticalPair ? leftDepth : 0;
+    const right = probeWidth - (hasVerticalPair ? rightDepth : 0);
+    const retainedArea = (right - left) * (bottom - top) / (probeWidth * probeHeight);
+    if (left >= right || top >= bottom ||
+        retainedArea < 0.25 || retainedArea > 0.92) {
+      return fullFrame;
+    }
+
+    const sx = Math.floor(left * width / probeWidth);
+    const sy = Math.floor(top * height / probeHeight);
     return {
-      sx: Math.max(0, Math.floor(left / scale)),
-      sy: Math.max(0, Math.floor(top / scale)),
-      sw: Math.min(width, Math.ceil(cropWidth / scale)),
-      sh: Math.min(height, Math.ceil(cropHeight / scale)),
+      sx,
+      sy,
+      sw: Math.ceil(right * width / probeWidth) - sx,
+      sh: Math.ceil(bottom * height / probeHeight) - sy,
     };
   } catch {
-    return { sx: 0, sy: 0, sw: width, sh: height };
+    return fullFrame;
   }
+}
+
+function getExportLayout({ sw, sh }, numColors, showHex) {
+  const maxDimension = 2400;
+  const maxPixels = 12_000_000;
+  const aspect = sh / sw;
+  const maxWidth = Math.max(1, Math.floor(Math.min(sw, maxDimension, maxDimension / aspect)));
+  const numRows = Math.ceil(numColors / Math.min(7, maxWidth));
+  const colsPerRow = Math.ceil(numColors / numRows);
+
+  const layoutAtWidth = (drawW) => {
+    const drawH = Math.max(1, Math.min(maxDimension, Math.round(drawW * aspect)));
+    const blockGap = Math.min(12, (drawW - colsPerRow) * 0.08 / colsPerRow);
+    const blockWidth = Math.floor((drawW - (colsPerRow - 1) * blockGap) / colsPerRow);
+    const blockHeight = Math.floor(blockWidth * 1.2);
+    const padding = Math.max(1, Math.floor(drawW * 0.06));
+    const titleSpace = Math.max(3, Math.floor(drawW * 0.12));
+    const nameFontSize = Math.max(1, Math.min(48, Math.floor(blockWidth * 0.22)));
+    const hexFontSize = Math.max(1, Math.min(36, Math.floor(blockWidth * 0.18)));
+    const nameBaseline = Math.ceil(nameFontSize * 1.25);
+    const hexBaseline = nameBaseline + Math.ceil(hexFontSize * 1.4);
+    const rowHeight = blockHeight + (showHex ? hexBaseline : nameBaseline) + nameFontSize;
+    const footerSpace = Math.max(3, Math.min(60, Math.floor(drawW * 0.12)));
+    return {
+      drawW, drawH, padding, titleSpace, colsPerRow, blockGap, blockWidth,
+      blockHeight, nameFontSize, hexFontSize, nameBaseline, hexBaseline,
+      rowHeight, footerSpace,
+      canvasWidth: drawW + padding * 2,
+      canvasHeight: drawH + padding + titleSpace + numRows * rowHeight + footerSpace,
+    };
+  };
+
+  let layout = layoutAtWidth(maxWidth);
+  if (layout.canvasWidth * layout.canvasHeight <= maxPixels) return layout;
+
+  // Fit the complete composition, including the swatch rows and their labels.
+  let low = colsPerRow;
+  let high = maxWidth - 1;
+  while (low <= high) {
+    const width = Math.floor((low + high) / 2);
+    const candidate = layoutAtWidth(width);
+    if (candidate.canvasWidth * candidate.canvasHeight <= maxPixels) {
+      layout = candidate;
+      low = width + 1;
+    } else {
+      high = width - 1;
+    }
+  }
+  if (layout.canvasWidth * layout.canvasHeight > maxPixels) {
+    throw new Error("The generated image exceeds the safe export size");
+  }
+  return layout;
 }
 
 /**
@@ -220,9 +353,10 @@ async function exportPaletteImage(
   showToast,
   SETTINGS = { showHexInExport: true },
 ) {
-  if (!DOM.previewImage.src || currentPalette.length === 0) {
+  const img = DOM?.previewImage;
+  if (!img?.src?.trim() || currentPalette.length === 0) {
     showToast("No collection to export");
-    return;
+    return false;
   }
 
   if (document.fonts?.ready) {
@@ -240,57 +374,15 @@ async function exportPaletteImage(
 
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
-
-  const img = DOM.previewImage;
-  const imgW = img.naturalWidth;
-  const imgH = img.naturalHeight;
-  if (!ctx || imgW < 1 || imgH < 1) {
+  if (!ctx || img.complete === false || !(img.naturalWidth > 0 && img.naturalHeight > 0)) {
     throw new Error("The preview image is not ready to export");
   }
   const imageRegion = getImageDrawRegion(img);
-  if (imageRegion.sw < 1 || imageRegion.sh < 1) {
-    throw new Error("The preview image has no drawable area");
-  }
-  const MAX_EXPORT_IMAGE_DIMENSION = 2400;
-  const exportScale = Math.min(
-    1,
-    MAX_EXPORT_IMAGE_DIMENSION / imgW,
-    MAX_EXPORT_IMAGE_DIMENSION / imageRegion.sh,
-  );
-  const drawW = Math.max(1, Math.round(imgW * exportScale));
-  const drawH = Math.round(imageRegion.sh * (drawW / imageRegion.sw));
-
-  const MAX_COLS = 7;
-  let colsPerRow;
-  let numRows;
-
-  if (numColors <= MAX_COLS) {
-    colsPerRow = numColors;
-    numRows = 1;
-  } else {
-    numRows = Math.ceil(numColors / MAX_COLS);
-    colsPerRow = Math.ceil(numColors / numRows);
-  }
-
-  const padding = Math.floor(drawW * 0.06);
-  const titleSpace = Math.floor(drawW * 0.12);
-  const blockGap = 12;
-
-  const blockWidth = Math.floor(
-    (drawW - (colsPerRow - 1) * blockGap) / colsPerRow,
-  );
-  const blockHeight = Math.floor(blockWidth * 1.2);
-  const labelSpace = SETTINGS.showHexInExport ? 150 : 90;
-  const rowHeight = blockHeight + labelSpace;
-  const footerSpace = 60;
-
-  const canvasWidth = drawW + padding * 2;
-  const canvasHeight =
-    drawH + padding + titleSpace + numRows * rowHeight + footerSpace;
-  const MAX_EXPORT_PIXELS = 12_000_000;
-  if (canvasWidth * canvasHeight > MAX_EXPORT_PIXELS) {
-    throw new Error("The generated image exceeds the safe export size");
-  }
+  const {
+    drawW, drawH, padding, titleSpace, colsPerRow, blockGap, blockWidth,
+    blockHeight, nameFontSize, hexFontSize, nameBaseline, hexBaseline,
+    rowHeight, footerSpace, canvasWidth, canvasHeight,
+  } = getExportLayout(imageRegion, numColors, SETTINGS.showHexInExport);
 
   canvas.width = canvasWidth;
   canvas.height = canvasHeight;
@@ -300,9 +392,11 @@ async function exportPaletteImage(
 
   ctx.strokeStyle = WA_BROWN;
   ctx.lineWidth = 1;
-  ctx.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
-  ctx.lineWidth = 3;
-  ctx.strokeRect(15, 15, canvas.width - 30, canvas.height - 30);
+  const borderInset = Math.min(5, padding / 3);
+  ctx.strokeRect(borderInset, borderInset, canvas.width - 2 * borderInset, canvas.height - 2 * borderInset);
+  const innerInset = borderInset * 3;
+  ctx.lineWidth = Math.min(3, padding / 3);
+  ctx.strokeRect(innerInset, innerInset, canvas.width - 2 * innerInset, canvas.height - 2 * innerInset);
 
   ctx.drawImage(
     img,
@@ -320,12 +414,13 @@ async function exportPaletteImage(
 
   ctx.fillStyle = WA_BROWN;
   ctx.textAlign = "center";
-  const titleFontSize = Math.max(28, Math.floor(drawW * 0.04));
+  const titleFontSize = Math.max(1, Math.floor(drawW * 0.04));
   ctx.font = `italic ${titleFontSize}px "Poiret One", cursive, serif`;
   ctx.fillText(
     "A VibePalette Collection",
     canvas.width / 2,
     padding + drawH + titleSpace * 0.5,
+    drawW,
   );
 
   ctx.beginPath();
@@ -334,8 +429,6 @@ async function exportPaletteImage(
   ctx.stroke();
 
   const paletteStartY = padding + drawH + titleSpace;
-  const nameFontSize = 48;
-  const hexFontSize = 36;
 
   currentPalette.forEach((rgb, i) => {
     const row = Math.floor(i / colsPerRow);
@@ -359,48 +452,42 @@ async function exportPaletteImage(
 
     ctx.fillStyle = WA_BROWN;
     ctx.font = `bold ${nameFontSize}px "Didact Gothic", sans-serif`;
-    let displayName = colorName.toUpperCase();
-    while (
-      ctx.measureText(displayName).width > blockWidth &&
-      displayName.length > 3
-    ) {
-      displayName = displayName.slice(0, -1);
-    }
-    if (displayName !== colorName.toUpperCase()) displayName += "..";
-    ctx.fillText(displayName, x + blockWidth / 2, y + blockHeight + 60);
+    ctx.fillText(colorName.toUpperCase(), x + blockWidth / 2, y + blockHeight + nameBaseline, blockWidth);
 
     if (SETTINGS.showHexInExport) {
       ctx.font = `${hexFontSize}px "Courier New", monospace`;
-      ctx.fillText(hex, x + blockWidth / 2, y + blockHeight + 110);
+      ctx.fillText(hex, x + blockWidth / 2, y + blockHeight + hexBaseline, blockWidth);
     }
   });
 
-  ctx.font = `bold 12px "Didact Gothic", sans-serif`;
+  const footerFontSize = Math.max(1, Math.floor(footerSpace / 5));
+  ctx.font = `bold ${footerFontSize}px "Didact Gothic", sans-serif`;
   ctx.fillText(
     `EXTRACTED ${new Date().toLocaleDateString().toUpperCase()} \u2022 POS. ${Math.floor(Math.random() * 9000 + 1000)}`,
     canvas.width / 2,
-    canvas.height - 25,
+    canvas.height - footerSpace * 0.4,
+    drawW,
   );
 
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (result) =>
-        result ? resolve(result) : reject(new Error("PNG encoding failed")),
-      "image/png",
-    );
-  });
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.download = `vibepalette-collector-no${Date.now()}.png`;
-  link.href = objectUrl;
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    document.body.removeChild(link);
-    URL.revokeObjectURL(objectUrl);
+  const filename = `vibepalette-collector-no${Date.now()}.png`;
+  if (typeof canvas.toBlob === "function") {
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (result) =>
+          result ? resolve(result) : reject(new Error("PNG encoding failed")),
+        "image/png",
+      );
+    });
+    downloadBlob(blob, filename);
+  } else {
+    const url = canvas.toDataURL("image/png");
+    if (!/^data:image\/png;base64,[a-z0-9+/]+=*$/i.test(url)) {
+      throw new Error("PNG encoding failed");
+    }
+    downloadUrl(url, filename);
   }
   showToast("Collection Exported!");
+  return true;
 }
 
 // Global namespace for extension use

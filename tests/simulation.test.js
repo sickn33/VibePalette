@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 const {
   extractPalette,
+  extractGridColors,
   getColorName,
   selectDiversePalette,
   deduplicateColors,
@@ -24,41 +25,20 @@ class MockContext {
 
   // Extract pixel data (simulation implementation)
   getImageData(sx, sy, sw, sh) {
-    // simplified: just return a buffer filled with the dominant color in this region
-    // or properly sample the drawOps.
-    // For simulation accuracy, let's just find which rect covers the center of this region.
-
-    // Create a data array (RGBA)
-    const data = new Uint8ClampedArray(sw * sh * 4);
-
-    // For each pixel in the requested region...
-    // (Optimization: just sample a few points or fill uniformly if we assume simple rects)
-
-    // Let's implement a simple "z-buffer-less" painter's algorithm
-    // We'll just fill the whole buffer with the color of the *last* rect that overlaps the region/center.
-
-    const centerX = sx + sw / 2;
-    const centerY = sy + sh / 2;
-
-    let regionColor = [255, 255, 255, 255]; // Default white background
-
-    for (const op of this.drawOps) {
-      if (
-        centerX >= op.x &&
-        centerX < op.x + op.w &&
-        centerY >= op.y &&
-        centerY < op.y + op.h
-      ) {
-        regionColor = [...op.color, 255]; // Add Alpha
+    const data = new Uint8ClampedArray(sw * sh * 4).fill(255);
+    for (const { x, y, w, h, color: [r, g, b] } of this.drawOps) {
+      const left = Math.max(sx, x);
+      const right = Math.min(sx + sw, x + w);
+      const top = Math.max(sy, y);
+      const bottom = Math.min(sy + sh, y + h);
+      for (let row = top; row < bottom; row++) {
+        const end = ((row - sy) * sw + right - sx) * 4;
+        for (let i = ((row - sy) * sw + left - sx) * 4; i < end; i += 4) {
+          data[i] = r;
+          data[i + 1] = g;
+          data[i + 2] = b;
+        }
       }
-    }
-
-    // Fill the buffer
-    for (let i = 0; i < data.length; i += 4) {
-      data[i] = regionColor[0];
-      data[i + 1] = regionColor[1];
-      data[i + 2] = regionColor[2];
-      data[i + 3] = regionColor[3];
     }
 
     return { data, width: sw, height: sh };
@@ -66,6 +46,19 @@ class MockContext {
 }
 
 describe("Palette Simulation", () => {
+  it("finds both exact colors in alternating single-pixel columns", () => {
+    const width = 120;
+    const height = 72;
+    const ctx = new MockContext(width, height);
+    for (let x = 0; x < width; x++) {
+      ctx.drawRect(x, 0, 1, height, x % 2 ? [0, 0, 255] : [255, 0, 0]);
+    }
+
+    // The old linear stride was 10 in this cell, so it only saw even columns.
+    const colors = extractGridColors(ctx, { width, height, GRID_COLS: 1, GRID_ROWS: 1 });
+    expect(new Set(colors.map((rgb) => rgbToHex(...rgb)))).toEqual(new Set(["#FF0000", "#0000FF"]));
+  });
+
   // Helper to run a simulation scenario
   function runSimulationTest(
     scenarioName,

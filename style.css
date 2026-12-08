@@ -161,11 +161,17 @@ input {
   overflow: hidden;
 }
 
+.preview-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
 .preview-image {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: sepia(0.2) contrast(1.1);
 }
 
 .preview-image:focus-visible {
@@ -358,26 +364,19 @@ input {
 .settings-overlay {
   position: fixed;
   inset: 0;
-  background-color: rgba(93, 64, 55, 0.4);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding: 14px;
-  z-index: 1000;
-  opacity: 0;
-  visibility: hidden;
-  transition: all 0.1s steps(2);
+  width: min(85%, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  margin: auto;
+  border: 0;
+  background: var(--wa-cream);
+  color: var(--wa-brown);
 }
 
-.settings-overlay.show {
-  opacity: 1;
-  visibility: visible;
+.settings-overlay::backdrop {
+  background-color: rgba(93, 64, 55, 0.4);
 }
 
 .settings-panel {
-  width: 85%;
-  max-height: calc(100vh - 28px);
-  overflow-y: auto;
   background-color: var(--wa-cream);
   border: var(--wa-border-thick);
 }
@@ -412,6 +411,15 @@ input {
   display: flex;
   flex-direction: column;
   gap: 15px;
+}
+
+.settings-save-status {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.settings-save-status:empty {
+  position: absolute;
 }
 
 /* --------------------------------------------
@@ -479,6 +487,7 @@ h3.setting-label {
 
 .format-option span {
   display: block;
+  min-height: 100%;
   padding: 5px;
   font-size: 11px;
 }
@@ -491,6 +500,10 @@ h3.setting-label {
 .format-option input:focus-visible + span {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
+}
+
+.format-option input:checked:focus-visible + span {
+  outline-color: var(--wa-cream);
 }
 
 .checkbox-option {
@@ -575,6 +588,11 @@ kbd {
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.35;
+}
+
+#retry-button {
+  display: inline-flex;
+  margin-top: 12px;
 }
 
 .spinner {

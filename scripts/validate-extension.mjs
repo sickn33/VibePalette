@@ -3,12 +3,11 @@ import path from "node:path";
 import process from "node:process";
 
 const root = path.resolve(import.meta.dirname, "..");
-const read = (file) => fs.readFileSync(path.join(root, file));
-const exists = (file) => fs.existsSync(path.join(root, file));
+const target = path.resolve(process.argv[2] ?? root);
+const read = (file) => fs.readFileSync(path.join(target, file));
+const exists = (file) => fs.statSync(path.join(target, file), { throwIfNoEntry: false })?.isFile();
 const manifest = JSON.parse(read("manifest.json"));
-const pkg = JSON.parse(read("package.json"));
-const popup = read(manifest.action.default_popup).toString("utf8");
-const stylesheet = read("style.css").toString("utf8");
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json")));
 
 const failures = [];
 const requireCondition = (condition, message) => {
@@ -18,6 +17,11 @@ const requireCondition = (condition, message) => {
 requireCondition(manifest.manifest_version === 3, "manifest_version must be 3");
 requireCondition(manifest.version === pkg.version, "manifest/package version mismatch");
 requireCondition(exists(manifest.background.service_worker), "missing service worker");
+const popupPath = manifest.action.default_popup;
+const hasPopup = exists(popupPath);
+requireCondition(hasPopup, `missing popup: ${popupPath}`);
+const popup = hasPopup ? read(popupPath).toString("utf8") : "";
+const stylesheet = exists("style.css") ? read("style.css").toString("utf8") : "";
 requireCondition(
   JSON.stringify([...manifest.permissions].sort()) ===
     JSON.stringify(["activeTab", "storage"].sort()),
@@ -25,9 +29,9 @@ requireCondition(
 );
 
 const localReferences = [
-  ...popup.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+)"/g),
+  ...popup.matchAll(/<[a-z][\w-]*\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi),
   ...stylesheet.matchAll(/url\(["']?([^"')]+)["']?\)/g),
-].map((match) => match[1]);
+].map((match) => match[1] ?? match[2] ?? match[3]);
 for (const reference of localReferences) {
   if (/^(?:https?:|data:)/.test(reference)) {
     requireCondition(false, `remote or embedded popup asset is not allowed: ${reference}`);

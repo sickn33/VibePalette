@@ -46,22 +46,24 @@
         <!-- ============================================
            IMAGE DISPLAY - Perfectly Centered
            ============================================ -->
-        <div id="image-container" class="image-container wa-panel">
-          <img
-            id="preview-image"
-            class="preview-image"
-            alt="Captured page preview"
-            role="button"
-            tabindex="0"
-            aria-label="Captured page preview color picker"
-            aria-describedby="preview-help"
-            aria-keyshortcuts="Enter Space"
-          />
+        <div id="image-container" class="image-container wa-panel hidden">
+          <div class="preview-frame">
+            <img
+              id="preview-image"
+              class="preview-image"
+              alt="Captured page preview"
+              role="button"
+              tabindex="0"
+              aria-label="Captured page preview color picker"
+              aria-describedby="preview-help"
+              aria-keyshortcuts="Enter Space"
+            />
+            <span id="eyedropper-cursor" class="eyedropper-cursor" hidden></span>
+          </div>
           <p id="preview-help" class="sr-only">
             Click a point to copy its color. With keyboard focus, use the arrow
             keys to move the picker and press Enter to copy the selected color.
           </p>
-          <span id="eyedropper-cursor" class="eyedropper-cursor" hidden></span>
           <!-- Recapture button - Snappy placement -->
           <button
             id="recapture-button"
@@ -181,21 +183,21 @@
         >
           <p class="error-text">Cannot capture this page</p>
           <p class="error-hint">
-            Open a standard webpage, then click VibePalette again.
+            Retry on a standard webpage.
           </p>
+          <button type="button" id="retry-button" class="wa-btn secondary">Retry</button>
         </div>
       </div>
     </div>
 
     <!-- SETTINGS PANEL -->
-    <div
+    <dialog
       id="settings-overlay"
-      class="settings-overlay hidden"
+      class="settings-overlay"
       hidden
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-title"
-      aria-hidden="true"
     >
       <div class="settings-panel wa-panel">
         <div class="settings-header">
@@ -204,6 +206,7 @@
             id="settings-close"
             class="settings-close"
             aria-label="Close settings"
+            autofocus
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -224,6 +227,7 @@
         </div>
 
         <div class="settings-content">
+          <p id="settings-save-status" class="settings-save-status" role="status"></p>
           <div class="setting-group">
             <label class="setting-label" for="color-count-slider">
               <span>Colors</span>
@@ -267,6 +271,10 @@
                 <input type="radio" name="color-format" value="hsl" />
                 <span>HSL</span>
               </label>
+              <label class="format-option">
+                <input type="radio" name="color-format" value="oklch" />
+                <span>OKLCH</span>
+              </label>
             </div>
           </fieldset>
 
@@ -284,6 +292,14 @@
               <label class="format-option">
                 <input type="radio" name="export-format" value="json" />
                 <span>JSON</span>
+              </label>
+              <label class="format-option">
+                <input type="radio" name="export-format" value="tailwind" />
+                <span>Tailwind v4</span>
+              </label>
+              <label class="format-option">
+                <input type="radio" name="export-format" value="dtcg" />
+                <span>DTCG JSON</span>
               </label>
             </div>
           </fieldset>
@@ -317,7 +333,7 @@
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
 
     <div
       id="toast"

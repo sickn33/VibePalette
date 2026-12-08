@@ -49,13 +49,6 @@ Ship VibePalette 2.0.0 as a public-ready extension update.
 - [x] Add privacy disclosure, deterministic packaging, and CI.
 - [x] Replace weak popup assertions with behavioral regression tests.
 
-### Product Decision: Expense Tracking [ ]
-
-- [ ] Confirm whether the expense-tracking request targets another repository or
-  a new product. VibePalette has no financial domain model, so implementing
-  transactions, accounts, budgets, categories, recurring expenses, import, and
-  reports would be a separate product definition rather than a safe patch.
-
 ## Errors Encountered
 
 | Error | Attempt | Resolution |

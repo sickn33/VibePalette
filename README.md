@@ -1,6 +1,6 @@
 # VibePalette
 
-**VibePalette 2.0.1** is a Chrome/Edge extension for capturing the current tab
+**VibePalette 2.1.0** is a Chrome/Edge extension for capturing the current tab
 and extracting polished, export-ready color palettes.
 
 ![VibePalette logo](icons/icon128.png)
@@ -8,8 +8,9 @@ and extracting polished, export-ready color palettes.
 ## Features
 
 - 📸 **Instant Capture**: Takes a screenshot of your current tab instantly.
-- 🎨 **Real-image palette extraction**: Uses dominance-aware RGB bins, cell
-  winners, corner sampling, and top-band sampling to avoid tiny saturated noise.
+- 🎨 **Real-image palette extraction**: Uses single-buffer bounded analysis,
+  stratified anti-aliasing sampling, 12-bit quantized RGB bins, perceptual OKLab
+  distance ranking, corner sampling, and support-checked sky sampling.
 - 🧭 **Balanced palette selection**: Preserves meaningful color diversity without
   forcing irrelevant hue families.
 - 🎬 **Cinematic Export**: Save palettes as framed image exports with balanced
@@ -17,10 +18,10 @@ and extracting polished, export-ready color palettes.
 - 💻 **Dev-Friendly Exports**:
   - Copy palette colors
   - Share as a Coolors URL
-  - Export as PNG, CSS custom properties, or JSON
+  - Export as PNG, CSS custom properties, Tailwind v4 `@theme`, JSON, or W3C DTCG 2025.10 JSON
 - 🔧 **Customizable**:
   - Adjust color count (5-10)
-  - Choose formats (HEX, RGB, HSL)
+  - Choose formats (HEX, RGB, HSL, OKLCH)
   - Auto, dark, and light themes
 - ⌨️ **Keyboard Shortcuts**:
   - `Alt+R`: Recapture
@@ -58,10 +59,10 @@ and extracting polished, export-ready color palettes.
 
 ## Development
 
-To run tests:
+To run tests (Node.js 24+ recommended; ImageMagick required for real-image regression tests):
 
 ```bash
-npm install
+npm ci
 npm run check
 ```
 
@@ -79,12 +80,12 @@ coverage thresholds for the runtime modules.
 ## Privacy
 
 Screenshots are processed in the popup and are not stored or transmitted.
-VibePalette stores only preferences and a five-entry color history. See
+VibePalette stores only user preferences in `chrome.storage.sync`. See
 [PRIVACY.md](PRIVACY.md) for the complete data and permission disclosure.
 
 ## Release
 
-Current release: **2.0.1**.
+Current release: **2.1.0**.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
 

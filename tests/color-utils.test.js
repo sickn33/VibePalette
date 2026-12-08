@@ -1,7 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 const {
   rgbToHex,
   rgbToHsl,
+  rgbToOklab,
+  rgbToOklch,
+  oklabDistance,
   getColorName,
   getColorFamily,
   colorDistance,
@@ -13,10 +16,46 @@ const {
   generateCSSVarNames,
   formatColor,
   extractPalette,
+  extractPaletteCandidates,
+  extractGridColors,
+  extractCornerColors,
+  extractSkyColors,
   memoize,
 } = require("../color-utils.js");
 
 describe("ColorUtils", () => {
+  describe("perceptual conversions", () => {
+    it("converts sRGB red to reference OKLab and OKLCH coordinates", () => {
+      const lab = rgbToOklab(255, 0, 0);
+      expect(lab.l).toBeCloseTo(0.627955, 6);
+      expect(lab.a).toBeCloseTo(0.224863, 6);
+      expect(lab.b).toBeCloseTo(0.125846, 6);
+      const lch = rgbToOklch(255, 0, 0);
+      expect(lch.l).toBe(lab.l);
+      expect(lch.c).toBeCloseTo(0.257683, 6);
+      expect(lch.h).toBeCloseTo(29.234, 3);
+      expect(rgbToOklch(0, 0, 255).h).toBeCloseTo(264.052, 3);
+    });
+
+    it("identifies powerless hues and computes symmetric OKLab distances", () => {
+      expect(rgbToOklch(128, 128, 128).h).toBeNull();
+      expect(rgbToOklch(128, 128, 128).c).toBeLessThan(0.0005);
+      const black = rgbToOklab(0, 0, 0);
+      const white = rgbToOklab(255, 255, 255);
+      expect(oklabDistance(black, white)).toBeCloseTo(1, 6);
+      expect(oklabDistance(white, black)).toBe(oklabDistance(black, white));
+      expect(oklabDistance(white, white)).toBe(0);
+    });
+
+    it("normalizes HSL cache keys and protects cached values from mutation", () => {
+      const cached = rgbToHsl(254, 255, 255);
+      expect(Object.isFrozen(cached)).toBe(true);
+      expect(Reflect.set(cached, "l", 1)).toBe(false);
+      expect(rgbToHsl(254.4, 300, 255)).toBe(cached);
+      expect(cached.l).toBeLessThan(1);
+    });
+  });
+
   describe("rgbToHex", () => {
     it("converts white", () => expect(rgbToHex(255, 255, 255)).toBe("#FFFFFF"));
     it("converts black", () => expect(rgbToHex(0, 0, 0)).toBe("#000000"));
@@ -162,6 +201,15 @@ describe("ColorUtils", () => {
       const deduped = deduplicateColors(colors, 10);
       expect(deduped.length).toBe(2);
     });
+
+    it("keeps the most sampled shade and carries merged population forward", () => {
+      const shade = (value, count) => deduplicateColors(
+        Array.from({ length: count }, () => [value, value, value]), 0.02,
+      );
+      const first = deduplicateColors([...shade(96, 2), ...shade(100, 3)], 0.02);
+      expect(first).toEqual([[100, 100, 100]]);
+      expect(deduplicateColors([...shade(104, 4), ...first], 0.02)).toEqual([[100, 100, 100]]);
+    });
   });
 
   describe("selectDiversePalette", () => {
@@ -189,6 +237,17 @@ describe("ColorUtils", () => {
       expect(families).toContain("red");
       expect(families).toContain("blue");
     });
+
+    it("relaxes perceptual distance and still rejects duplicates on a short list", () => {
+      const dark = [100, 100, 100];
+      const light = [111, 111, 111];
+      const distance = oklabDistance(dark, light);
+      expect(distance).toBeGreaterThan(0.026);
+      expect(distance).toBeLessThan(0.04);
+      expect(selectDiversePalette([dark, light, [...dark]], 5, {
+        minColorDistance: 0.04,
+      })).toEqual([dark, light]);
+    });
   });
 
   describe("generateCSSVarNames", () => {
@@ -212,6 +271,13 @@ describe("ColorUtils", () => {
       expect(formatColor(rgb, "rgb")).toBe("rgb(255, 200, 100)"));
     it("formats hsl", () =>
       expect(formatColor(rgb, "hsl")).toMatch(/hsl\(39, 100%, 70%\)/));
+    it("keeps a nearly white HSL color distinct from white", () => {
+      expect(formatColor([254, 255, 255], "hsl")).toBe("hsl(180, 100%, 99.8%)");
+    });
+    it("formats OKLCH with a missing hue for neutral colors", () => {
+      expect(formatColor([255, 0, 0], "oklch")).toBe("oklch(62.8% 0.25768 29.23)");
+      expect(formatColor([255, 255, 255], "oklch")).toBe("oklch(100% 0 none)");
+    });
   });
 
   describe("defensive helpers", () => {
@@ -231,6 +297,92 @@ describe("ColorUtils", () => {
         getImageData.mock.calls.every(([, , width, height]) => width > 0 && height > 0),
       ).toBe(true);
       expect(extractPalette(null, 3, 2)).toEqual([]);
+    });
+  });
+
+  describe("candidate extraction", () => {
+    it.each([
+      [1920, 2],
+      [1920, 3],
+      [2160, 2],
+      [2160, 3],
+      [2159, 3],
+    ])("recovers exact colors from %ipx-wide repeating %i-color stripes", (width, colorCount) => {
+      const stripes = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+        .slice(0, colorCount);
+      const analysis = {
+        drawImage: vi.fn(),
+        getImageData: vi.fn((_x, _y, scaledWidth, scaledHeight) => {
+          expect(analysis.imageSmoothingEnabled).toBe(false);
+          const row = new Uint8ClampedArray(scaledWidth * 4);
+          for (let x = 0; x < scaledWidth; x++) {
+            const sourceX = Math.floor((x + 0.5) * width / scaledWidth);
+            row.set(stripes[sourceX % colorCount], x * 4);
+          }
+          const data = new Uint8ClampedArray(row.length * scaledHeight);
+          for (let y = 0; y < scaledHeight; y++) data.set(row, y * row.length);
+          return { data };
+        }),
+      };
+      const source = {
+        canvas: {
+          width,
+          height: 1080,
+          ownerDocument: { createElement: () => ({ getContext: () => analysis }) },
+        },
+        getImageData: vi.fn(),
+      };
+
+      const candidates = extractPaletteCandidates(source);
+      const palette = selectDiversePalette(deduplicateColors(candidates, 20), colorCount);
+      expect(new Set(palette.map((rgb) => rgbToHex(...rgb))))
+        .toEqual(new Set(stripes.map(([r, g, b]) => rgbToHex(r, g, b))));
+    });
+
+    it("bounds and reads the analysis canvas once across all passes", () => {
+      const data = new Uint8ClampedArray(719 * 399 * 4).fill(200);
+      const readback = vi.fn(() => ({ data }));
+      const analysis = { drawImage: vi.fn(), getImageData: readback };
+      const canvas = {
+        width: 1440,
+        height: 800,
+        ownerDocument: { createElement: () => ({ getContext: () => analysis }) },
+      };
+      const source = { canvas, getImageData: vi.fn() };
+      const colors = extractPaletteCandidates(source);
+
+      expect(analysis.drawImage).toHaveBeenCalledWith(canvas, 0, 0, 1440, 800, 0, 0, 719, 399);
+      expect(source.getImageData).not.toHaveBeenCalled();
+      expect(readback).toHaveBeenCalledExactlyOnceWith(0, 0, 719, 399);
+      expect(colors).toEqual(extractPaletteCandidates({ data, width: 719, height: 399 }));
+    });
+
+    it.each([extractGridColors, extractCornerColors, extractSkyColors])(
+      "%s accepts a context and reads it once",
+      (extract) => {
+        const getImageData = vi.fn(() => ({ data: new Uint8ClampedArray(8 * 8 * 4).fill(200) }));
+        extract({ getImageData }, { width: 8, height: 8 });
+        expect(getImageData).toHaveBeenCalledExactlyOnceWith(0, 0, 8, 8);
+      },
+    );
+
+    it("requires three supporting pixels in a strip and uses light-color HSL saturation", () => {
+      const width = 32;
+      const height = 4;
+      const data = new Uint8ClampedArray(width * height * 4);
+      const lightBlue = [195, 220, 245];
+      const mutedGreen = [68, 105, 68];
+      const noisyRed = [255, 0, 0];
+      for (let x = 0; x < 3; x++) {
+        data.set([...lightBlue, 255], x * 4);
+        data.set([...mutedGreen, 255], (width + x) * 4);
+      }
+      data.set([...noisyRed, 255], 3 * 4);
+      data.set([...noisyRed, 255], (width + 3) * 4);
+      const options = { SKY_START_Y_RATIO: 0, SKY_END_Y_RATIO: 1 };
+      expect(extractSkyColors({ width, height, data }, options)).toEqual([lightBlue]);
+      data.set([...noisyRed, 255], (2 * width + 3) * 4);
+      expect(extractSkyColors({ width, height, data }, options)).toEqual([noisyRed]);
     });
   });
 });

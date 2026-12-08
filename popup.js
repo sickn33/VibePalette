@@ -24,6 +24,7 @@ const CONFIG = {
 
   // Minimum distance between selected colors (lower = more similar colors allowed)
   MIN_COLOR_DISTANCE: 35,
+  MAX_ANALYSIS_DIMENSION: 720,
 
   // Enable debug logging (set to false for production)
   DEBUG: false,
@@ -61,11 +62,13 @@ const DOM = {
   shareButton: document.getElementById("share-button"),
   loading: document.getElementById("loading"),
   errorState: document.getElementById("error-state"),
+  retryButton: document.getElementById("retry-button"),
   toast: document.getElementById("toast"),
   // Settings elements
   settingsButton: document.getElementById("settings-button"),
   settingsOverlay: document.getElementById("settings-overlay"),
   settingsClose: document.getElementById("settings-close"),
+  settingsSaveStatus: document.getElementById("settings-save-status"),
   colorCountSlider: document.getElementById("color-count-slider"),
   colorCountValue: document.getElementById("color-count-value"),
   showHexInExport: document.getElementById("show-hex-in-export"),
@@ -90,10 +93,9 @@ const sharedCtx = sharedCanvas
  * ============================================
  */
 let currentPalette = [];
-let cachedFilteredPalette = [];
-let settingsHideTimer = null;
+let cachedCandidates = null;
 let toastHideTimer = null;
-let captureRequestId = 0;
+let captureState = "idle";
 let lastFocusedElement = null;
 const keyboardPickerPosition = { x: 0.5, y: 0.5 };
 
@@ -134,10 +136,28 @@ async function copyToClipboard(text) {
 // Make copyToClipboard global for other modules
 window.copyToClipboard = copyToClipboard;
 
+function hasReadyPalette() {
+  return captureState === "ready" && currentPalette.length > 0;
+}
+
+function setCaptureState(state) {
+  captureState = state;
+  for (const button of [DOM.copyPaletteButton, DOM.exportButton, DOM.shareButton]) {
+    if (button) button.disabled = !hasReadyPalette();
+  }
+}
+
 function showLoadingState() {
   const shouldMoveFocus =
     DOM.imageContainer?.contains(document.activeElement) ||
-    DOM.paletteContainer?.contains(document.activeElement);
+    DOM.paletteContainer?.contains(document.activeElement) ||
+    DOM.errorState?.contains(document.activeElement);
+  setCaptureState("loading");
+  cachedCandidates = null;
+  renderPalette([]);
+  keyboardPickerPosition.x = 0.5;
+  keyboardPickerPosition.y = 0.5;
+  if (DOM.eyedropperCursor) DOM.eyedropperCursor.hidden = true;
   DOM.imageContainer.classList.add("hidden");
   DOM.paletteContainer.classList.add("hidden");
   DOM.errorState.classList.add("hidden");
@@ -148,6 +168,7 @@ function showLoadingState() {
 
 function showResultState() {
   const shouldMoveFocus = document.activeElement === DOM.loading;
+  setCaptureState("ready");
   DOM.loading.classList.add("hidden");
   DOM.errorState.classList.add("hidden");
   DOM.imageContainer.classList.remove("hidden");
@@ -160,74 +181,67 @@ function showResultState() {
 
 function showErrorState(message = "Cannot capture this page") {
   const shouldMoveFocus = document.activeElement === DOM.loading;
+  setCaptureState("error");
+  cachedCandidates = null;
+  renderPalette([]);
   DOM.loading.classList.add("hidden");
   DOM.imageContainer.classList.add("hidden");
   DOM.paletteContainer.classList.add("hidden");
   DOM.errorState.classList.remove("hidden");
   const errorText = DOM.errorState.querySelector(".error-text");
   if (errorText) errorText.textContent = message;
-  const errorHint = DOM.errorState.querySelector(".error-hint");
-  if (errorHint)
-    errorHint.textContent =
-      "Open a standard webpage, then click VibePalette again.";
   announceStatus(message);
-  if (shouldMoveFocus) DOM.errorState.focus();
+  if (shouldMoveFocus) (DOM.retryButton || DOM.errorState).focus();
 }
 
 function openSettings() {
-  if (settingsHideTimer) {
-    clearTimeout(settingsHideTimer);
-    settingsHideTimer = null;
-  }
+  const dialog = DOM.settingsOverlay;
+  if (isSettingsOpen()) return;
   lastFocusedElement = document.activeElement;
-  DOM.settingsOverlay.hidden = false;
-  DOM.settingsOverlay.classList.remove("hidden");
-  DOM.settingsOverlay.classList.add("show");
-  DOM.settingsOverlay.setAttribute("aria-hidden", "false");
+  dialog.hidden = false;
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
   DOM.settingsClose?.focus();
 }
 
 function closeSettings() {
-  if (!DOM.settingsOverlay || DOM.settingsOverlay.classList.contains("hidden")) {
-    return;
-  }
-  DOM.settingsOverlay.classList.remove("show");
-  DOM.settingsOverlay.setAttribute("aria-hidden", "true");
-  if (settingsHideTimer) clearTimeout(settingsHideTimer);
-  settingsHideTimer = setTimeout(() => {
-    DOM.settingsOverlay.hidden = true;
-    DOM.settingsOverlay.classList.add("hidden");
-    settingsHideTimer = null;
-  }, 100);
+  if (!isSettingsOpen()) return;
+  const dialog = DOM.settingsOverlay;
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.removeAttribute("open");
+  dialog.hidden = true;
   if (lastFocusedElement?.isConnected) lastFocusedElement.focus();
   lastFocusedElement = null;
 }
 
 function isSettingsOpen() {
-  return Boolean(
-    DOM.settingsOverlay &&
-      !DOM.settingsOverlay.classList.contains("hidden") &&
-      DOM.settingsOverlay.classList.contains("show"),
-  );
+  return DOM.settingsOverlay?.hasAttribute("open") ?? false;
 }
 
 function trapSettingsFocus(event) {
   if (event.key !== "Tab" || !isSettingsOpen()) return;
-  const focusable = Array.from(
+  const controls = Array.from(
     DOM.settingsOverlay.querySelectorAll(
       'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])',
     ),
-  ).filter((element) => !element.disabled && !element.hidden);
-  if (focusable.length === 0) {
+  ).filter((element) => !element.disabled && !element.closest("[hidden]"));
+  if (controls.length === 0) {
     event.preventDefault();
     return;
   }
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
+  // A radio group has one Tab stop. Arrow keys move within the group.
+  const first = controls[0];
+  const last = controls.at(-1);
+  const active = document.activeElement;
+  const atLastStop = active === last ||
+    (last.type === "radio" && active.type === "radio" && active.name === last.name);
+  if (event.shiftKey && active === first) {
     event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
+    const checked = last.type === "radio" && controls.find(
+      (control) => control.type === "radio" && control.name === last.name && control.checked,
+    );
+    (checked || last).focus();
+  } else if (!event.shiftKey && atLastStop) {
     event.preventDefault();
     first.focus();
   }
@@ -273,6 +287,7 @@ function createColorBlock(rgb) {
   block.appendChild(valueLabel);
 
   block.addEventListener("click", async () => {
+    if (!hasReadyPalette() || !DOM.colorGrid.contains(block)) return;
     const ColorUtils = window.ColorUtils;
     const Settings = window.Settings;
     const currentDisplayValue = ColorUtils.formatColor(
@@ -289,11 +304,7 @@ function createColorBlock(rgb) {
 
 function renderPalette(palette) {
   currentPalette = palette;
-  DOM.colorGrid.innerHTML = "";
-  palette.forEach((color) => {
-    const block = createColorBlock(color);
-    DOM.colorGrid.appendChild(block);
-  });
+  DOM.colorGrid.replaceChildren(...palette.map(createColorBlock));
 }
 
 function updateColorLabels() {
@@ -393,34 +404,40 @@ function mapPointerToImagePixel(
   };
 }
 
-async function sampleAndCopyPixel(clientX, clientY) {
+function samplePixel(clientX, clientY) {
   if (
-    !DOM.previewImage?.src ||
-    !DOM.previewImage.complete ||
-    !sharedCanvas ||
-    !sharedCtx ||
-    sharedCanvas.width === 0
+    !hasReadyPalette() ||
+    !DOM.previewImage?.complete ||
+    !sharedCanvas?.width ||
+    !sharedCtx
   ) {
-    return false;
+    return null;
   }
 
-  const objectFit = getComputedStyle(DOM.previewImage).objectFit || "fill";
+  const objectFit = getComputedStyle(DOM.previewImage).objectFit || "cover";
   const point = mapPointerToImagePixel(
     DOM.previewImage,
     clientX,
     clientY,
     objectFit,
   );
-  if (!point) return false;
+  if (!point) return null;
 
+  const { data } = sharedCtx.getImageData(point.x, point.y, 1, 1);
+  const rgb = [data[0], data[1], data[2]];
+  const { formatColor, getColorName } = window.ColorUtils;
+  return {
+    name: getColorName(rgb),
+    value: formatColor(rgb, window.Settings.SETTINGS.colorFormat),
+  };
+}
+
+async function sampleAndCopyPixel(clientX, clientY) {
   try {
-    const pixel = sharedCtx.getImageData(point.x, point.y, 1, 1).data;
-    const rgb = [pixel[0], pixel[1], pixel[2]];
-    const ColorUtils = window.ColorUtils;
-    const Settings = window.Settings;
-    const value = ColorUtils.formatColor(rgb, Settings.SETTINGS.colorFormat);
-    if (await copyToClipboard(value)) {
-      showToast(`${ColorUtils.getColorName(rgb)}: ${value} copied!`);
+    const color = samplePixel(clientX, clientY);
+    if (!color) return false;
+    if (await copyToClipboard(color.value)) {
+      showToast(`${color.name}: ${color.value} copied!`);
       return true;
     }
     showToast("Could not copy color");
@@ -440,49 +457,35 @@ function updateKeyboardPickerCursor() {
 
 function extractAndRenderColors(img) {
   try {
-    const ColorUtils = window.ColorUtils;
-    const Settings = window.Settings;
-    const imgWidth = img.naturalWidth;
-    const imgHeight = img.naturalHeight;
-
-    if (!sharedCanvas || !sharedCtx || imgWidth < 1 || imgHeight < 1) {
+    const { naturalWidth: width, naturalHeight: height } = img;
+    if (!sharedCanvas || !sharedCtx || !width || !height) {
       throw new Error("The captured image is not ready for color extraction");
     }
 
-    sharedCanvas.width = imgWidth;
-    sharedCanvas.height = imgHeight;
+    sharedCanvas.width = width;
+    sharedCanvas.height = height;
     sharedCtx.drawImage(img, 0, 0);
 
-    // DELEGATE EXTRACTION TO COLOR-UTILS
-    // This allows simulation testing (without browser).
-    const allColors = ColorUtils.extractPalette(
-      sharedCtx,
-      imgWidth,
-      imgHeight,
-      CONFIG,
-    );
+    const ColorUtils = window.ColorUtils;
+    const dimensions = ColorUtils.getAnalysisDimensions(width, height, CONFIG.MAX_ANALYSIS_DIMENSION);
+    const canvas = document.createElement("canvas");
+    canvas.width = dimensions.width;
+    canvas.height = dimensions.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
-    const deduplicated = ColorUtils.deduplicateColors(allColors, 20);
-    let filtered = ColorUtils.filterExtremeColors(
-      deduplicated,
+    const candidates = ColorUtils.extractPaletteCandidates(imageData, CONFIG);
+    const fallback = ColorUtils.deduplicateColors(candidates, 20);
+    const primary = ColorUtils.filterExtremeColors(
+      fallback,
       CONFIG.WHITE_THRESHOLD,
       CONFIG.BLACK_THRESHOLD,
     );
-    if (filtered.length < Settings.SETTINGS.colorCount) filtered = deduplicated;
-
-    cachedFilteredPalette = filtered;
-    const finalPalette = ColorUtils.selectDiversePalette(
-      filtered,
-      Settings.SETTINGS.colorCount,
-      {
-        minSaturationColorful: CONFIG.MIN_SATURATION_COLORFUL,
-        minColorDistance: CONFIG.MIN_COLOR_DISTANCE,
-        logger,
-      },
-    );
-
-    renderPalette(finalPalette);
-    Settings.savePaletteToHistory(finalPalette, logger);
+    cachedCandidates = { primary, fallback };
+    reselectFromCache();
+    if (currentPalette.length === 0) throw new Error("No palette colors found");
     showResultState();
   } catch (error) {
     logger.error("Error extracting colors:", error);
@@ -491,68 +494,58 @@ function extractAndRenderColors(img) {
 }
 
 function reselectFromCache() {
-  const ColorUtils = window.ColorUtils;
-  const Settings = window.Settings;
-  if (cachedFilteredPalette.length === 0) return;
-  const finalPalette = ColorUtils.selectDiversePalette(
-    cachedFilteredPalette,
-    Settings.SETTINGS.colorCount,
+  if (!cachedCandidates) return;
+  const { primary, fallback } = cachedCandidates;
+  const count = Number(DOM.colorCountSlider?.value || window.Settings.SETTINGS.colorCount);
+  const palette = window.ColorUtils.selectDiversePalette(
+    primary.length >= count ? primary : fallback,
+    count,
     {
       minSaturationColorful: CONFIG.MIN_SATURATION_COLORFUL,
       minColorDistance: CONFIG.MIN_COLOR_DISTANCE,
       logger,
     },
   );
-  renderPalette(finalPalette);
+  renderPalette(palette);
 }
 
 function captureScreenshot() {
-  const requestId = ++captureRequestId;
+  if (captureState === "loading") return;
+
   showLoadingState();
-  chrome.runtime.sendMessage({ action: "captureScreen" }, (response) => {
-    if (requestId !== captureRequestId) return;
-    if (chrome.runtime.lastError) {
-      logger.warn("Runtime error:", chrome.runtime.lastError.message);
-      showErrorState("Cannot capture this page");
-      return;
-    }
-    if (
-      !response ||
-      response.error ||
-      typeof response.dataUrl !== "string" ||
-      !response.dataUrl.startsWith("data:image/png")
-    ) {
-      logger.warn(
-        "Capture error:",
-        response ? response.error : "No response from background",
-      );
-      showErrorState("Cannot capture this page");
-      return;
-    }
-    let handled = false;
-    const handleLoad = () => {
-      if (handled || requestId !== captureRequestId) return;
-      handled = true;
-      setTimeout(() => {
-        if (requestId === captureRequestId) {
-          extractAndRenderColors(DOM.previewImage);
-        }
-      }, 0);
-    };
-    DOM.previewImage.onload = () => {
-      handleLoad();
-    };
-    DOM.previewImage.onerror = () => {
-      if (requestId !== captureRequestId) return;
-      handled = true;
-      logger.error("Error loading screenshot");
-      showErrorState("Error loading screenshot");
-    };
-    DOM.previewImage.src = response.dataUrl;
-    if (DOM.previewImage.complete && DOM.previewImage.naturalWidth > 0) {
-      handleLoad();
-    }
-  });
+  try {
+    chrome.runtime.sendMessage({ action: "captureScreen" }, (response) => {
+      const runtimeError = chrome.runtime.lastError;
+      if (
+        runtimeError ||
+        response?.error ||
+        typeof response?.dataUrl !== "string" ||
+        !response.dataUrl.startsWith("data:image/png;")
+      ) {
+        logger.warn("Capture error:", runtimeError?.message || response?.error);
+        showErrorState();
+        return;
+      }
+
+      const image = DOM.previewImage;
+      if (image.src === response.dataUrl && image.complete && image.naturalWidth > 0) {
+        extractAndRenderColors(image);
+        return;
+      }
+      image.onload = () => {
+        image.onload = image.onerror = null;
+        extractAndRenderColors(image);
+      };
+      image.onerror = () => {
+        image.onload = image.onerror = null;
+        showErrorState("Error loading screenshot");
+      };
+      image.src = response.dataUrl;
+    });
+  } catch (error) {
+    logger.warn("Capture error:", error);
+    showErrorState();
+  }
 }
 
 /**
@@ -561,9 +554,21 @@ function captureScreenshot() {
  * ============================================
  */
 
-function init() {
+async function init() {
   const Settings = window.Settings;
   const Export = window.Export;
+  await Settings.loadSettings(logger);
+  Settings.applySettingsToUI(DOM);
+  setCaptureState(captureState);
+
+  async function persistSettings() {
+    const saved = await Settings.saveSettings(logger);
+    const message = saved ? "" : "Could not save settings.";
+    if (DOM.settingsSaveStatus) {
+      DOM.settingsSaveStatus.textContent = message;
+    }
+    if (!saved && !isSettingsOpen()) showToast(message);
+  }
 
   // 1. Settings listeners
   if (DOM.settingsButton) {
@@ -576,29 +581,32 @@ function init() {
     DOM.settingsOverlay.addEventListener("click", (e) => {
       if (e.target === DOM.settingsOverlay) closeSettings();
     });
+    DOM.settingsOverlay.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeSettings();
+    });
   }
   if (DOM.colorCountSlider) {
     DOM.colorCountSlider.addEventListener("input", (e) => {
-      const val = parseInt(e.target.value, 10);
-      Settings.SETTINGS.colorCount = val;
-      Settings.clampSettings?.();
-      if (DOM.colorCountValue)
-        DOM.colorCountValue.textContent = Settings.SETTINGS.colorCount;
-      Settings.saveSettings(logger);
-      reselectFromCache();
+      if (DOM.colorCountValue) DOM.colorCountValue.textContent = e.target.value;
+      if (hasReadyPalette()) reselectFromCache();
+    });
+    DOM.colorCountSlider.addEventListener("change", (e) => {
+      Settings.SETTINGS.colorCount = Number(e.target.value);
+      persistSettings();
     });
   }
   document.querySelectorAll('input[name="color-format"]').forEach((radio) => {
     radio.addEventListener("change", (e) => {
       Settings.SETTINGS.colorFormat = e.target.value;
-      Settings.saveSettings(logger);
+      persistSettings();
       updateColorLabels();
     });
   });
   document.querySelectorAll('input[name="export-format"]').forEach((radio) => {
     radio.addEventListener("change", (e) => {
       Settings.SETTINGS.exportFormat = e.target.value;
-      Settings.saveSettings(logger);
+      persistSettings();
       const opt = document.getElementById("image-export-options");
       if (opt) opt.hidden = e.target.value !== "png";
     });
@@ -606,31 +614,28 @@ function init() {
   if (DOM.showHexInExport) {
     DOM.showHexInExport.addEventListener("change", (e) => {
       Settings.SETTINGS.showHexInExport = e.target.checked;
-      Settings.saveSettings(logger);
+      persistSettings();
     });
   }
   document.querySelectorAll('input[name="theme"]').forEach((radio) => {
     radio.addEventListener("change", (e) => {
       Settings.SETTINGS.theme = e.target.value;
-      Settings.saveSettings(logger);
+      persistSettings();
       Settings.applyTheme();
     });
   });
 
   // 2. Action buttons
-  DOM.recaptureButton.addEventListener("click", (e) => {
-    e.stopPropagation();
-    captureScreenshot();
+  DOM.recaptureButton.addEventListener("click", captureScreenshot);
+  DOM.retryButton?.addEventListener("click", captureScreenshot);
+  DOM.exportButton.addEventListener("click", () => {
+    if (hasReadyPalette()) {
+      Export.exportPalette(currentPalette, { ...Settings.SETTINGS }, DOM, showToast);
+    }
   });
-  DOM.exportButton.addEventListener("click", () =>
-    Export.exportPalette(currentPalette, Settings.SETTINGS, DOM, showToast),
-  );
   if (DOM.copyPaletteButton) {
     DOM.copyPaletteButton.addEventListener("click", async () => {
-      if (currentPalette.length === 0) {
-        showToast("No palette to copy");
-        return;
-      }
+      if (!hasReadyPalette()) return;
       const ColorUtils = window.ColorUtils;
       const colors = currentPalette.map((rgb) =>
         ColorUtils.formatColor(rgb, Settings.SETTINGS.colorFormat),
@@ -644,6 +649,7 @@ function init() {
   }
   if (DOM.shareButton) {
     DOM.shareButton.addEventListener("click", async () => {
+      if (!hasReadyPalette()) return;
       const ColorUtils = window.ColorUtils;
       await Export.sharePalette(
         currentPalette,
@@ -657,6 +663,7 @@ function init() {
   // 3. Eyedropper
   DOM.previewImage.style.cursor = "crosshair";
   DOM.previewImage.addEventListener("click", async (e) => {
+    if (!hasReadyPalette()) return;
     const rect = DOM.previewImage.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       keyboardPickerPosition.x = Math.max(
@@ -672,9 +679,12 @@ function init() {
     await sampleAndCopyPixel(e.clientX, e.clientY);
   });
   DOM.previewImage.addEventListener("keydown", async (e) => {
+    if (!hasReadyPalette()) return;
     const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
-    if (movementKeys.has(e.key)) {
-      e.preventDefault();
+    const isMovement = movementKeys.has(e.key);
+    if (!isMovement && e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (isMovement) {
       const step = e.shiftKey ? 0.1 : 0.02;
       if (e.key === "ArrowLeft") keyboardPickerPosition.x -= step;
       if (e.key === "ArrowRight") keyboardPickerPosition.x += step;
@@ -683,15 +693,21 @@ function init() {
       keyboardPickerPosition.x = Math.max(0, Math.min(1, keyboardPickerPosition.x));
       keyboardPickerPosition.y = Math.max(0, Math.min(1, keyboardPickerPosition.y));
       updateKeyboardPickerCursor();
-      return;
     }
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
     const rect = DOM.previewImage.getBoundingClientRect();
-    await sampleAndCopyPixel(
-      rect.left + rect.width * keyboardPickerPosition.x,
-      rect.top + rect.height * keyboardPickerPosition.y,
-    );
+    const x = rect.left + rect.width * keyboardPickerPosition.x;
+    const y = rect.top + rect.height * keyboardPickerPosition.y;
+    if (isMovement) {
+      try {
+        const color = samplePixel(x, y);
+        if (color) announceStatus(`${color.name}, ${color.value}`);
+      } catch (error) {
+        logger.error("Could not sample image pixel:", error);
+        announceStatus("Could not sample this pixel");
+      }
+    } else {
+      await sampleAndCopyPixel(x, y);
+    }
   });
 
   // 4. Keyboard Shortcuts
@@ -700,7 +716,10 @@ function init() {
     if (e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey) return;
     if (e.key === "Escape") {
-      if (isSettingsOpen()) closeSettings();
+      if (isSettingsOpen()) {
+        e.preventDefault();
+        closeSettings();
+      }
       return;
     }
     if (isSettingsOpen()) {
@@ -724,30 +743,22 @@ function init() {
       case "KeyC":
         e.preventDefault();
         e.stopPropagation();
-        if (DOM.copyPaletteButton) DOM.copyPaletteButton.click();
+        if (hasReadyPalette()) DOM.copyPaletteButton?.click();
         break;
       case "KeyE":
         e.preventDefault();
         e.stopPropagation();
-        DOM.exportButton.click();
+        if (hasReadyPalette()) DOM.exportButton.click();
         break;
       case "KeyS":
         e.preventDefault();
         e.stopPropagation();
-        if (DOM.settingsOverlay.classList.contains("hidden")) openSettings();
-        else closeSettings();
+        openSettings();
         break;
     }
   });
 
-  // 5. Initial Load
-  Promise.all([
-    Settings.loadSettings(logger),
-    Settings.loadPaletteHistory(logger),
-  ]).then(() => {
-    Settings.applySettingsToUI(DOM);
-    captureScreenshot();
-  });
+  captureScreenshot();
 }
 
 if (typeof document !== "undefined" && typeof process === "undefined") {

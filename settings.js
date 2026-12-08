@@ -10,8 +10,8 @@
  */
 const DEFAULT_SETTINGS = Object.freeze({
   colorCount: 10,
-  colorFormat: "hex", // 'hex', 'rgb', or 'hsl'
-  exportFormat: "png", // 'png', 'css', or 'json'
+  colorFormat: "hex",
+  exportFormat: "png",
   showHexInExport: true,
   theme: "system", // 'system', 'light', or 'dark'
 });
@@ -23,9 +23,11 @@ const MIN_COLOR_COUNT = 5;
 const MAX_COLOR_COUNT = 10;
 let paletteHistory = [];
 let historySaveQueue = Promise.resolve();
+let savedSettings;
+let settingsSaveQueue = Promise.resolve();
 
-const VALID_COLOR_FORMATS = new Set(["hex", "rgb", "hsl"]);
-const VALID_EXPORT_FORMATS = new Set(["png", "css", "json"]);
+const VALID_COLOR_FORMATS = new Set(["hex", "rgb", "hsl", "oklch"]);
+const VALID_EXPORT_FORMATS = new Set(["png", "css", "json", "tailwind", "dtcg"]);
 const VALID_THEMES = new Set(["system", "light", "dark"]);
 
 function normalizeSettings(candidate = {}) {
@@ -72,10 +74,7 @@ function normalizeHistory(history) {
       if (!entry || typeof entry !== "object" || !Array.isArray(entry.colors)) {
         return null;
       }
-      const colors = entry.colors
-        .slice(0, 5)
-        .map(normalizeColor)
-        .filter(Boolean);
+      const colors = entry.colors.map(normalizeColor).filter(Boolean);
       if (colors.length === 0) return null;
       const timestamp = Number(entry.timestamp);
       return {
@@ -96,12 +95,11 @@ function clampSettings() {
  */
 async function loadSettings(logger = console) {
   Object.assign(SETTINGS, DEFAULT_SETTINGS);
+  savedSettings = undefined;
   try {
     const stored = await chrome.storage.sync.get(["vibepaletteSettings"]);
-    Object.assign(
-      SETTINGS,
-      normalizeSettings(stored && stored.vibepaletteSettings),
-    );
+    savedSettings = normalizeSettings(stored?.vibepaletteSettings);
+    Object.assign(SETTINGS, savedSettings);
   } catch (error) {
     if (logger.warn)
       logger.warn("Could not load settings - using defaults:", error);
@@ -112,12 +110,23 @@ async function loadSettings(logger = console) {
  * Save settings to Chrome storage
  */
 async function saveSettings(logger = console) {
-  try {
-    clampSettings();
-    await chrome.storage.sync.set({ vibepaletteSettings: { ...SETTINGS } });
-  } catch (error) {
-    if (logger.warn) logger.warn("Could not save settings:", error);
-  }
+  clampSettings();
+  const snapshot = { ...SETTINGS };
+  settingsSaveQueue = settingsSaveQueue.then(async () => {
+    if (Object.keys(snapshot).every((key) => snapshot[key] === savedSettings?.[key])) {
+      return true;
+    }
+
+    try {
+      await chrome.storage.sync.set({ vibepaletteSettings: snapshot });
+      savedSettings = snapshot;
+      return true;
+    } catch (error) {
+      logger.warn?.("Could not save settings:", error);
+      return false;
+    }
+  });
+  return settingsSaveQueue;
 }
 
 /**
@@ -204,10 +213,7 @@ async function loadPaletteHistory(logger = console) {
 async function savePaletteToHistory(currentPalette, logger = console) {
   if (!Array.isArray(currentPalette) || currentPalette.length === 0) return;
 
-  const colors = currentPalette
-    .slice(0, 5)
-    .map(normalizeColor)
-    .filter(Boolean);
+  const colors = currentPalette.map(normalizeColor).filter(Boolean);
   if (colors.length === 0) return;
 
   const entry = { timestamp: Date.now(), colors };

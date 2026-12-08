@@ -29,18 +29,20 @@ FILES=(
 )
 
 mkdir -p dist
-rm -f "$ARCHIVE"
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/vibepalette-package.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vibepalette-package.XXXXXX")"
+trap 'rm -rf "$STAGE_DIR"' EXIT
 
 for file in "${FILES[@]}"; do
-  mkdir -p "$STAGE/$(dirname "$file")"
-  cp "$file" "$STAGE/$file"
-  touch -t 198001010000 "$STAGE/$file"
+  mkdir -p "$STAGE_DIR/$(dirname "$file")"
+  cp "$file" "$STAGE_DIR/$file"
+  touch -t 198001010000 "$STAGE_DIR/$file"
 done
 
+node scripts/validate-extension.mjs "$STAGE_DIR"
+
+rm -f "$ARCHIVE"
 (
-  cd "$STAGE"
+  cd "$STAGE_DIR"
   printf '%s\n' "${FILES[@]}" | LC_ALL=C sort | zip -X -q "$ROOT/$ARCHIVE" -@
 )
 unzip -t "$ARCHIVE" >/dev/null

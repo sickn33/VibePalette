@@ -160,10 +160,16 @@ function findNearestColor(rgb, threshold = 28) {
 /**
  * Converts RGB values to HSL.
  */
-const rgbToHsl = memoize((r, g, b) => {
+const hslCache = new Map();
+
+function rgbToHsl(r, g, b) {
   r = normalizeRgbChannel(r);
   g = normalizeRgbChannel(g);
   b = normalizeRgbChannel(b);
+  const key = (r << 16) | (g << 8) | b;
+  const cached = hslCache.get(key);
+  if (cached) return cached;
+
   const rNorm = r / 255;
   const gNorm = g / 255;
   const bNorm = b / 255;
@@ -193,8 +199,45 @@ const rgbToHsl = memoize((r, g, b) => {
     }
     h *= 360;
   }
-  return { h, s, l };
+  const result = Object.freeze({ h, s, l });
+  if (hslCache.size >= 500) hslCache.delete(hslCache.keys().next().value);
+  hslCache.set(key, result);
+  return result;
+}
+
+const linearSrgb = Float64Array.from({ length: 256 }, (_, value) => {
+  const srgb = value / 255;
+  return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
 });
+
+function rgbToOklab(r, g, b) {
+  const red = linearSrgb[normalizeRgbChannel(r)];
+  const green = linearSrgb[normalizeRgbChannel(g)];
+  const blue = linearSrgb[normalizeRgbChannel(b)];
+  const l = Math.cbrt(0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue);
+  const m = Math.cbrt(0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue);
+  const s = Math.cbrt(0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue);
+
+  return {
+    l: Math.min(1, 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s),
+    a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    b: 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  };
+}
+
+function rgbToOklch(r, g, b) {
+  const lab = rgbToOklab(r, g, b);
+  const c = Math.hypot(lab.a, lab.b);
+  const h = c < 0.0005 ? null : (Math.atan2(lab.b, lab.a) * 180 / Math.PI + 360) % 360;
+  return { l: lab.l, c, h };
+}
+
+// Accept either OKLab coordinates or an RGB triplet.
+function oklabDistance(c1, c2) {
+  const first = Array.isArray(c1) ? rgbToOklab(...c1) : c1;
+  const second = Array.isArray(c2) ? rgbToOklab(...c2) : c2;
+  return Math.sqrt((first.l - second.l) ** 2 + (first.a - second.a) ** 2 + (first.b - second.b) ** 2);
+}
 
 /**
  * Converts RGB values to a Hex color string.
@@ -215,8 +258,14 @@ function rgbToRgbString(r, g, b) {
  * Converts RGB values to an HSL string.
  */
 function rgbToHslString(r, g, b) {
-  const hsl = rgbToHsl(r, g, b);
-  return `hsl(${Math.round(hsl.h)}, ${Math.round(hsl.s * 100)}%, ${Math.round(hsl.l * 100)}%)`;
+  const { h, s, l } = rgbToHsl(r, g, b);
+  const percent = (value) => {
+    const whole = Math.round(value * 100);
+    return value > 0 && value < 1 && (whole === 0 || whole === 100)
+      ? Number((value * 100).toFixed(1))
+      : whole;
+  };
+  return `hsl(${Math.round(h) % 360}, ${percent(s)}%, ${percent(l)}%)`;
 }
 
 /**
@@ -228,6 +277,11 @@ function formatColor(rgb, format = "hex") {
       return rgbToRgbString(rgb[0], rgb[1], rgb[2]);
     case "hsl":
       return rgbToHslString(rgb[0], rgb[1], rgb[2]);
+    case "oklch": {
+      const { l, c, h } = rgbToOklch(rgb[0], rgb[1], rgb[2]);
+      const hue = h === null ? "none" : Number(h.toFixed(2)) % 360;
+      return `oklch(${Number((l * 100).toFixed(2))}% ${Number(c.toFixed(5))} ${hue})`;
+    }
     case "hex":
     default:
       return rgbToHex(rgb[0], rgb[1], rgb[2]);
@@ -449,18 +503,40 @@ function filterExtremeColors(
   );
 }
 
-/**
- * Removes near-duplicate colors.
- */
+// Keep population metadata on RGB triplets without changing their public shape.
+const colorPopulations = new WeakMap();
+const populationOf = (rgb) => colorPopulations.get(rgb) ?? 1;
+const withPopulation = (rgb, population) => {
+  colorPopulations.set(rgb, population);
+  return rgb;
+};
+
+// Existing callers pass distances in legacy RGB units. Fractional thresholds
+// can be passed directly in OKLab units.
+const perceptualThreshold = (distance) => distance >= 1 ? distance / 1000 : distance;
+
 function deduplicateColors(colors, threshold) {
   const unique = [];
-  for (const color of colors) {
-    const isDuplicate = unique.some(
-      (existing) => colorDistance(existing, color) < threshold,
-    );
-    if (!isDuplicate) unique.push(color);
+  const distance = perceptualThreshold(threshold);
+  const candidates = colors.map((rgb, index) => ({
+    rgb,
+    index,
+    lab: rgbToOklab(...rgb),
+    population: populationOf(rgb),
+  }));
+  candidates.sort((a, b) => b.population - a.population);
+  for (const candidate of candidates) {
+    const match = unique.find((existing) => oklabDistance(existing.lab, candidate.lab) < distance);
+    if (match) {
+      match.population += candidate.population;
+      match.index = Math.min(match.index, candidate.index);
+    } else {
+      unique.push(candidate);
+    }
   }
-  return unique;
+  return unique.sort((a, b) => a.index - b.index).map(({ rgb, population }) =>
+    population === populationOf(rgb) ? rgb : withPopulation([...rgb], population),
+  );
 }
 
 /**
@@ -473,40 +549,34 @@ function selectDiversePalette(colors, count, options = {}) {
     logger = { log: () => {} },
   } = options;
 
-  if (colors.length <= count) return colors;
+  if (count < 1) return [];
 
+  const distance = perceptualThreshold(minColorDistance);
+  const maxPopulation = colors.reduce((max, rgb) => Math.max(max, populationOf(rgb)), 1);
   const annotated = colors.map((rgb, index) => {
     const hsl = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-    return {
-      rgb,
-      hsl,
-      family: getColorFamily(hsl, minSaturationColorful),
-      index,
-    };
-  });
-
-  const scoreColor = (c) => {
-    const lightnessScore = 1 - Math.pow(Math.abs(c.hsl.l - 0.45) * 2, 1.5);
-    const saturationScore = Math.min(c.hsl.s * 1.2, 1);
-    const notTooExtreme = c.hsl.l > 0.15 && c.hsl.l < 0.85 ? 1 : 0.5;
-    const orderScore = 1 - c.index / Math.max(colors.length - 1, 1);
-    return (
+    const lightnessScore = 1 - Math.pow(Math.abs(hsl.l - 0.45) * 2, 1.5);
+    const saturationScore = Math.min(hsl.s * 1.2, 1);
+    const notTooExtreme = hsl.l > 0.15 && hsl.l < 0.85 ? 1 : 0.5;
+    const orderScore = 1 - index / Math.max(colors.length - 1, 1);
+    const score =
       lightnessScore * 0.28 +
       saturationScore * 0.28 +
       notTooExtreme * 0.14 +
-      orderScore * 0.3
-    );
-  };
+      orderScore * 0.3 +
+      (populationOf(rgb) / maxPopulation) * 0.05;
+    return { rgb, lab: rgbToOklab(...rgb), family: getColorFamily(hsl, minSaturationColorful), score };
+  });
 
-  const ranked = annotated.slice().sort((a, b) => scoreColor(b) - scoreColor(a));
+  const ranked = annotated.sort((a, b) => b.score - a.score);
   const selected = [];
   const familyCounts = {};
   const familyLimit = (family) =>
     family === "neutral"
       ? Math.ceil(count / 2)
       : Math.max(1, Math.ceil(count / 3));
-  const selectFrom = (candidates, enforceFamilyLimit) => {
-    for (const candidate of candidates) {
+  const selectFrom = (minimumDistance, enforceFamilyLimit) => {
+    for (const candidate of ranked) {
       if (selected.length >= count) break;
       if (selected.includes(candidate)) continue;
       if (
@@ -515,7 +585,7 @@ function selectDiversePalette(colors, count, options = {}) {
       )
         continue;
       const isDifferentEnough = selected.every(
-        (s) => colorDistance(s.rgb, candidate.rgb) > minColorDistance,
+        (s) => oklabDistance(s.lab, candidate.lab) > minimumDistance,
       );
       if (!isDifferentEnough) continue;
       selected.push(candidate);
@@ -523,22 +593,15 @@ function selectDiversePalette(colors, count, options = {}) {
     }
   };
 
-  selectFrom(ranked, true);
+  selectFrom(distance, true);
 
   // If the image is naturally narrow in hue, fill the palette without forcing
   // irrelevant tiny accents from unrelated families.
-  if (selected.length < count) selectFrom(ranked, false);
+  if (selected.length < count) selectFrom(distance, false);
 
   if (selected.length < count) {
-    const relaxedDistance = Math.max(18, minColorDistance * 0.65);
-    for (const candidate of ranked) {
-      if (selected.length >= count) break;
-      if (selected.includes(candidate)) continue;
-      const isDifferentEnough = selected.every(
-        (s) => colorDistance(s.rgb, candidate.rgb) > relaxedDistance,
-      );
-      if (isDifferentEnough) selected.push(candidate);
-    }
+    const relaxedDistance = Math.min(distance, Math.max(0.018, distance * 0.65));
+    if (relaxedDistance < distance) selectFrom(relaxedDistance, false);
   }
 
   logger?.log?.("selectDiversePalette", {
@@ -549,232 +612,309 @@ function selectDiversePalette(colors, count, options = {}) {
   return selected.map((s) => s.rgb);
 }
 
-/**
- * Extracts a candidate palette from an image context using heuristic sampling.
- * Moved from popup.js to support simulation testing.
- *
- * @param {CanvasRenderingContext2D} ctx - The 2D context of the image/canvas
- * @param {number} width - Image width
- * @param {number} height - Image height
- * @param {Object} config - Configuration object (GRID_COLS, etc.)
- */
-function extractPalette(ctx, width, height, config = {}) {
-  const {
-    GRID_COLS: requestedGridCols = 10,
-    GRID_ROWS: requestedGridRows = 8,
-    SKY_START_Y_RATIO = 0.15,
-    SKY_END_Y_RATIO = 0.35,
-  } = config;
+function getAnalysisDimensions(width, height, limit = 720) {
+  const scale = Math.min(1, limit / Math.max(width, height));
+  const scaledDimension = (size) => {
+    const scaled = Math.max(1, Math.round(size * scale));
+    if (scaled < 2 || scaled === size) return scaled;
 
-  width = Math.floor(Number(width));
-  height = Math.floor(Number(height));
-  if (
-    !ctx ||
-    typeof ctx.getImageData !== "function" ||
-    !Number.isFinite(width) ||
-    !Number.isFinite(height) ||
-    width < 1 ||
-    height < 1
-  ) {
-    return [];
+    const stride = Math.round(size / scaled);
+    const phases = stride % 3 === 0 ? 3 : stride % 2 === 0 ? 2 : 1;
+    // Let nearest-neighbor samples drift across every phase of stripes whose
+    // period divides the stride, while retaining exact source pixel colors.
+    if (phases > 1 && scaled > phases && Math.abs(size - stride * scaled) < phases) {
+      return Math.max(phases, Math.floor((size - phases) / stride));
+    }
+    return scaled;
+  };
+  return { width: scaledDimension(width), height: scaledDimension(height) };
+}
+
+function readAnalysisImage(source, options) {
+  let width = Math.floor(Number(options.width ?? source?.width ?? source?.canvas?.width));
+  let height = Math.floor(Number(options.height ?? source?.height ?? source?.canvas?.height));
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+    return null;
   }
 
-  const gridCols = Math.max(
-    1,
-    Math.min(width, Math.floor(Number(requestedGridCols)) || 10),
-  );
-  const gridRows = Math.max(
-    1,
-    Math.min(height, Math.floor(Number(requestedGridRows)) || 8),
-  );
+  if (source?.data) {
+    return source.data.length >= width * height * 4
+      ? { width, height, data: source.data }
+      : null;
+  }
+  if (typeof source?.getImageData !== "function") return null;
 
-  const cellWidth = Math.floor(width / gridCols);
-  const cellHeight = Math.floor(height / gridRows);
-  const globalBins = new Map();
-  const centerBins = new Map();
-  const centerWinners = [];
-  const cellWinners = [];
-  let totalSamples = 0;
-  let centerSamples = 0;
+  const limit = 720;
+  if (source.canvas && Math.max(width, height) > limit) {
+    const canvas = source.canvas.ownerDocument?.createElement("canvas")
+      ?? (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : null);
+    if (canvas) {
+      const dimensions = getAnalysisDimensions(width, height, limit);
+      canvas.width = dimensions.width;
+      canvas.height = dimensions.height;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (ctx) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(source.canvas, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
+        source = ctx;
+        width = canvas.width;
+        height = canvas.height;
+      }
+    }
+  }
+
+  const { data } = source.getImageData(0, 0, width, height);
+  return { width, height, data };
+}
+
+function createColorBins() {
+  return {
+    counts: new Uint32Array(4096),
+    red: new Uint32Array(4096),
+    green: new Uint32Array(4096),
+    blue: new Uint32Array(4096),
+    occupied: new Uint16Array(4096),
+    size: 0,
+    total: 0,
+  };
+}
+
+function addToBin(bins, key, r, g, b) {
+  if (bins.counts[key]++ === 0) {
+    bins.occupied[bins.size++] = key;
+    bins.red[key] = r;
+    bins.green[key] = g;
+    bins.blue[key] = b;
+  } else {
+    bins.red[key] += r;
+    bins.green[key] += g;
+    bins.blue[key] += b;
+  }
+  bins.total++;
+}
+
+function clearBins(bins) {
+  for (let i = 0; i < bins.size; i++) bins.counts[bins.occupied[i]] = 0;
+  bins.size = bins.total = 0;
+}
+
+function readBin(bins, key) {
+  const count = bins.counts[key];
+  return withPopulation([
+    Math.round(bins.red[key] / count),
+    Math.round(bins.green[key] / count),
+    Math.round(bins.blue[key] / count),
+  ], count);
+}
+
+function binScore(bins, key) {
+  const count = bins.counts[key];
+  const r = Math.round(bins.red[key] / count);
+  const g = Math.round(bins.green[key] / count);
+  const b = Math.round(bins.blue[key] / count);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightnessBalance = 1 - Math.abs((max + min) / 510 - 0.5);
+  return count * (0.78 + saturation(max, min) * 0.32 + lightnessBalance * 0.12);
+}
+
+function saturation(max, min) {
+  const sum = max + min;
+  return max === min ? 0 : (max - min) / (sum > 255 ? 510 - sum : sum);
+}
+
+function rankedBins(bins, minShare, limit) {
+  const minimum = Math.max(2, bins.total * minShare);
+  const ranked = [];
+  for (let i = 0; i < bins.size; i++) {
+    const key = bins.occupied[i];
+    if (bins.counts[key] >= minimum) ranked.push({ key, score: binScore(bins, key) });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  return ranked.slice(0, limit).map(({ key }) => readBin(bins, key));
+}
+
+function collectGridColors({ width, height, data }, options) {
+  const gridCols = Math.max(1, Math.min(width, Math.floor(Number(options.GRID_COLS)) || 10));
+  const gridRows = Math.max(1, Math.min(height, Math.floor(Number(options.GRID_ROWS)) || 8));
   const centerColStart = Math.floor(gridCols * 0.3);
   const centerColEnd = Math.ceil(gridCols * 0.7);
   const centerRowStart = Math.floor(gridRows * 0.25);
   const centerRowEnd = Math.ceil(gridRows * 0.75);
-
-  const quantize = (value) => Math.max(0, Math.min(15, value >> 4));
-  const binKey = (r, g, b) => `${quantize(r)},${quantize(g)},${quantize(b)}`;
-  const addToBin = (bins, r, g, b) => {
-    const key = binKey(r, g, b);
-    const bin = bins.get(key) || { count: 0, r: 0, g: 0, b: 0 };
-    bin.count++;
-    bin.r += r;
-    bin.g += g;
-    bin.b += b;
-    bins.set(key, bin);
-  };
-  const binToRgb = (bin) => [
-    Math.round(bin.r / bin.count),
-    Math.round(bin.g / bin.count),
-    Math.round(bin.b / bin.count),
-  ];
-  const visualScore = (bin, total) => {
-    const rgb = binToRgb(bin);
-    const hsl = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-    const dominance = bin.count / total;
-    const lightnessBalance = 1 - Math.abs(hsl.l - 0.5);
-    return dominance * (0.78 + hsl.s * 0.32 + lightnessBalance * 0.12);
-  };
+  const globalBins = createColorBins();
+  const centerBins = createColorBins();
+  const cellBins = createColorBins();
+  const centerWinners = [];
+  const cellWinners = [];
 
   for (let row = 0; row < gridRows; row++) {
+    const y = Math.floor(row * height / gridRows);
+    const h = Math.floor((row + 1) * height / gridRows) - y;
     for (let col = 0; col < gridCols; col++) {
-      const x = col * cellWidth;
-      const y = row * cellHeight;
-      const w = col === gridCols - 1 ? width - x : cellWidth;
-      const h = row === gridRows - 1 ? height - y : cellHeight;
-      const imageData = ctx.getImageData(x, y, w, h);
-      const pixels = imageData.data;
-      const cellBins = new Map();
-      const pixelStride = Math.max(1, Math.ceil(pixels.length / 4 / 900));
-      let cellSamples = 0;
+      const x = Math.floor(col * width / gridCols);
+      const w = Math.floor((col + 1) * width / gridCols) - x;
+      const inCenter = col >= centerColStart && col < centerColEnd
+        && row >= centerRowStart && row < centerRowEnd;
+      clearBins(cellBins);
 
-      for (let i = 0; i < pixels.length; i += pixelStride * 4) {
-        const r = pixels[i],
-          g = pixels[i + 1],
-          b = pixels[i + 2],
-          a = pixels[i + 3];
-        if (a < 128) continue;
-        addToBin(globalBins, r, g, b);
-        addToBin(cellBins, r, g, b);
-        if (
-          col >= centerColStart &&
-          col < centerColEnd &&
-          row >= centerRowStart &&
-          row < centerRowEnd
-        ) {
-          addToBin(centerBins, r, g, b);
-          centerSamples++;
+      // Sample adjacent pixels on both axes at staggered positions in each stratum.
+      // The pairs see both phases of alternating rows or columns.
+      const step = Math.max(2, Math.ceil(Math.sqrt(w * h / 225)));
+      const columns = w * h <= 900 ? 1 : Math.max(1, Math.floor(w / step));
+      const rows = w * h <= 900 ? 1 : Math.max(1, Math.floor(h / step));
+      const pairWidth = w * h <= 900 ? w : Math.min(w, 2);
+      const pairHeight = w * h <= 900 ? h : Math.min(h, 2);
+      for (let sy = 0; sy < rows; sy++) {
+        const top = Math.floor(sy * h / rows);
+        const tileHeight = Math.floor((sy + 1) * h / rows) - top;
+        for (let sx = 0; sx < columns; sx++) {
+          const left = Math.floor(sx * w / columns);
+          const tileWidth = Math.floor((sx + 1) * w / columns) - left;
+          const px = x + left + Math.floor((tileWidth - pairWidth) * ((sy + row) % 2 ? 0.75 : 0.25));
+          const py = y + top + Math.floor((tileHeight - pairHeight) * ((sx + col) % 2 ? 0.75 : 0.25));
+
+          for (let dy = py; dy < py + pairHeight; dy++) {
+            const end = (dy * width + px + pairWidth) * 4;
+            for (let i = (dy * width + px) * 4; i < end; i += 4) {
+              if (data[i + 3] < 128) continue;
+              const r = data[i], g = data[i + 1], b = data[i + 2];
+              const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+              addToBin(cellBins, key, r, g, b);
+              addToBin(globalBins, key, r, g, b);
+              if (inCenter) addToBin(centerBins, key, r, g, b);
+            }
+          }
         }
-        totalSamples++;
-        cellSamples++;
       }
 
-      const topCell = [...cellBins.values()].sort(
-        (a, b) => visualScore(b, cellSamples) - visualScore(a, cellSamples),
-      )[0];
-      if (topCell && topCell.count / cellSamples >= 0.12) {
-        const winner = binToRgb(topCell);
-        cellWinners.push(winner);
-        if (
-          col >= centerColStart &&
-          col < centerColEnd &&
-          row >= centerRowStart &&
-          row < centerRowEnd
-        ) {
-          centerWinners.push(winner);
+      let bestKey = -1;
+      let bestScore = -1;
+      for (let i = 0; i < cellBins.size; i++) {
+        const key = cellBins.occupied[i];
+        const score = binScore(cellBins, key);
+        if (score > bestScore) {
+          bestKey = key;
+          bestScore = score;
         }
+      }
+      if (bestKey >= 0 && cellBins.counts[bestKey] >= cellBins.total * 0.12) {
+        const winner = readBin(cellBins, bestKey);
+        (inCenter ? centerWinners : cellWinners).push(winner);
       }
     }
   }
 
-  const significantGlobal = [...globalBins.values()]
-    .filter((bin) => bin.count >= Math.max(2, totalSamples * 0.0025))
-    .sort((a, b) => visualScore(b, totalSamples) - visualScore(a, totalSamples))
-    .slice(0, 56)
-    .map(binToRgb);
+  return {
+    center: rankedBins(centerBins, 0.012, 16).concat(centerWinners),
+    global: rankedBins(globalBins, 0.0025, 56),
+    cells: cellWinners,
+  };
+}
 
-  const significantCenter = [...centerBins.values()]
-    .filter((bin) => bin.count >= Math.max(2, centerSamples * 0.012))
-    .sort((a, b) => visualScore(b, centerSamples) - visualScore(a, centerSamples))
-    .slice(0, 16)
-    .map(binToRgb);
-
-  // Corners keep page/background colors that broad histograms sometimes blend.
-  const cornerSize = Math.max(1, Math.floor(Math.min(width, height) * 0.1));
-  const corners = [
-    { x: 0, y: 0 },
-    { x: width - cornerSize, y: 0 },
-    { x: 0, y: height - cornerSize },
-    { x: width - cornerSize, y: height - cornerSize },
-  ];
-  corners.forEach((c) => {
-    const pixels = ctx.getImageData(c.x, c.y, cornerSize, cornerSize).data;
-    let rSum = 0,
-      gSum = 0,
-      bSum = 0,
-      count = 0;
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i + 3] >= 128) {
-        rSum += pixels[i];
-        gSum += pixels[i + 1];
-        bSum += pixels[i + 2];
+function collectCornerColors({ width, height, data }) {
+  const size = Math.max(1, Math.floor(Math.min(width, height) * 0.1));
+  const colors = [];
+  for (let corner = 0; corner < 4; corner++) {
+    const x = corner % 2 ? width - size : 0;
+    const y = corner >= 2 ? height - size : 0;
+    let r = 0, g = 0, b = 0, count = 0;
+    for (let row = y; row < y + size; row++) {
+      const end = (row * width + x + size) * 4;
+      for (let i = (row * width + x) * 4; i < end; i += 4) {
+        if (data[i + 3] < 128) continue;
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
         count++;
       }
     }
-    if (count > 0)
-      significantGlobal.push([
-        Math.round(rSum / count),
-        Math.round(gSum / count),
-        Math.round(bSum / count),
-      ]);
-  });
+    if (count) colors.push(withPopulation([
+      Math.round(r / count), Math.round(g / count), Math.round(b / count),
+    ], count));
+  }
+  return colors;
+}
 
-  // Sky/top-band sampling catches common photo gradients without overweighting noise.
-  const normalizeRatio = (value, fallback) => {
-    const numeric = Number(value);
-    return Number.isFinite(numeric)
-      ? Math.max(0, Math.min(1, numeric))
-      : fallback;
-  };
-  const skyStartRatio = normalizeRatio(SKY_START_Y_RATIO, 0.15);
-  const skyEndRatio = Math.max(
-    skyStartRatio,
-    normalizeRatio(SKY_END_Y_RATIO, 0.35),
-  );
-  const skyStartY = Math.min(height - 1, Math.floor(height * skyStartRatio));
-  const skyEndY = Math.max(
-    skyStartY + 1,
-    Math.min(height, Math.floor(height * skyEndRatio)),
-  );
+function normalizeRatio(value, fallback) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.max(0, Math.min(1, numeric)) : fallback;
+}
+
+function collectSkyColors({ width, height, data }, options) {
+  const startRatio = normalizeRatio(options.SKY_START_Y_RATIO, 0.15);
+  const endRatio = normalizeRatio(options.SKY_END_Y_RATIO, 0.35);
+  const startY = Math.min(height - 1, Math.floor(height * startRatio));
+  const endY = Math.max(startY + 1, Math.floor(height * endRatio));
+  const bins = createColorBins();
+  const colors = [];
   for (let col = 0; col < 8; col++) {
-    const skyStartX = Math.floor((col * width) / 8);
-    const skyEndX = Math.floor(((col + 1) * width) / 8);
-    if (skyEndX <= skyStartX) continue;
-    const pixels = ctx.getImageData(
-      skyStartX,
-      skyStartY,
-      skyEndX - skyStartX,
-      skyEndY - skyStartY,
-    ).data;
-    let bestPixel = null,
-      bestSat = -1;
-    for (let i = 0; i < pixels.length; i += 4) {
-      const r = pixels[i],
-        g = pixels[i + 1],
-        b = pixels[i + 2],
-        a = pixels[i + 3];
-      if (a < 128) continue;
-      const bri = (r + g + b) / 3;
-      if (bri < 30 || bri > 240) continue;
-      const max = Math.max(r, g, b),
-        min = Math.min(r, g, b);
-      const l = (max + min) / 2 / 255;
-      let s =
-        max === min
-          ? 0
-          : l > 0.5
-            ? (max - min) / (255 * 2 - max - min)
-            : (max - min) / (max + min);
-      if (s > bestSat) {
-        bestSat = s;
-        bestPixel = [r, g, b];
+    clearBins(bins);
+    const startX = Math.floor(col * width / 8);
+    const endX = Math.floor((col + 1) * width / 8);
+    for (let y = startY; y < endY; y++) {
+      const end = (y * width + endX) * 4;
+      for (let i = (y * width + startX) * 4; i < end; i += 4) {
+        if (data[i + 3] < 128) continue;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const brightness = (r + g + b) / 3;
+        if (brightness < 30 || brightness > 240) continue;
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        addToBin(bins, key, r, g, b);
       }
     }
-    if (bestPixel && bestSat > 0.05) {
-      significantGlobal.push(bestPixel);
-    }
-  }
 
-  return significantCenter.concat(centerWinners, significantGlobal, cellWinners);
+    let bestKey = -1;
+    let bestSaturation = 0.05;
+    for (let i = 0; i < bins.size; i++) {
+      const key = bins.occupied[i];
+      const count = bins.counts[key];
+      if (count < 3) continue;
+      const r = bins.red[key] / count;
+      const g = bins.green[key] / count;
+      const b = bins.blue[key] / count;
+      const value = saturation(Math.max(r, g, b), Math.min(r, g, b));
+      if (value > bestSaturation) {
+        bestKey = key;
+        bestSaturation = value;
+      }
+    }
+    if (bestKey >= 0) colors.push(readBin(bins, bestKey));
+  }
+  return colors;
+}
+
+function extractGridColors(source, options = {}) {
+  const image = readAnalysisImage(source, options);
+  if (!image) return [];
+  const grid = collectGridColors(image, options);
+  return grid.center.concat(grid.global, grid.cells);
+}
+
+function extractCornerColors(source, options = {}) {
+  const image = readAnalysisImage(source, options);
+  return image ? collectCornerColors(image) : [];
+}
+
+function extractSkyColors(source, options = {}) {
+  const image = readAnalysisImage(source, options);
+  return image ? collectSkyColors(image, options) : [];
+}
+
+/**
+ * Extract palette candidates from a pre-read ImageData or a 2D context.
+ * Pass width and height in options for contexts without a canvas.
+ */
+function extractPaletteCandidates(source, options = {}) {
+  const image = readAnalysisImage(source, options);
+  if (!image) return [];
+  const grid = collectGridColors(image, options);
+  return grid.center.concat(
+    grid.global, collectCornerColors(image), collectSkyColors(image, options), grid.cells,
+  );
+}
+
+function extractPalette(ctx, width, height, config = {}) {
+  return extractPaletteCandidates(ctx, { ...config, width, height });
 }
 
 /**
@@ -851,6 +991,9 @@ if (typeof window !== "undefined") {
   window.ColorUtils = {
     memoize,
     rgbToHsl,
+    rgbToOklab,
+    rgbToOklch,
+    oklabDistance,
     rgbToHex,
     rgbToRgbString,
     rgbToHslString,
@@ -869,6 +1012,11 @@ if (typeof window !== "undefined") {
     colorNameToVarName,
     generateCSSVarNames,
     extractPalette,
+    extractPaletteCandidates,
+    getAnalysisDimensions,
+    extractGridColors,
+    extractCornerColors,
+    extractSkyColors,
   };
 }
 
@@ -877,6 +1025,9 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     memoize,
     rgbToHsl,
+    rgbToOklab,
+    rgbToOklch,
+    oklabDistance,
     rgbToHex,
     rgbToRgbString,
     rgbToHslString,
@@ -895,6 +1046,11 @@ if (typeof module !== "undefined" && module.exports) {
     colorNameToVarName,
     generateCSSVarNames,
     extractPalette,
+    extractPaletteCandidates,
+    getAnalysisDimensions,
+    extractGridColors,
+    extractCornerColors,
+    extractSkyColors,
     NAMED_COLORS,
   };
 }
